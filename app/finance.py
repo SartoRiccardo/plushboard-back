@@ -340,15 +340,17 @@ def macro_run(c, mid: int, values: dict, date: str) -> dict:
     for spec in inputs_spec:
         n, kind = spec["name"], spec["kind"]
         v = values.get(n)
-        if v in (None, ""):
-            raise HTTPException(400, f"missing input '{n}'")
         if kind.startswith("money"):
+            if v in (None, ""):
+                raise HTTPException(400, f"missing input '{n}'")
             try:
                 v = float(v)
             except (TypeError, ValueError):
                 raise HTTPException(400, f"input '{n}' must be a number")
             if not v > 0:
                 raise HTTPException(400, f"input '{n}' must be > 0")
+        else:
+            v = "" if v is None else str(v)  # text inputs are optional
         scope[n] = v
     # ponytail: restricted eval over the owner's own expressions — swap for a
     # tiny expression parser if macros ever become user-facing
@@ -370,7 +372,9 @@ def macro_run(c, mid: int, values: dict, date: str) -> dict:
         legs.append({"account_id": leg["account_id"], "side": leg["side"],
                      "amount": amount, "currency": leg["currency"]})
     description = row["description_template"].format(
-        **scope, eur=f"{eur_total:.2f}")
+        **scope, eur=f"{eur_total:.2f}").strip()
+    if not description:
+        description = row["name"]  # e.g. Shipping invoice run without a name
     return create_multi_movement(c, date, description, legs)
 
 
