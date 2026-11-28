@@ -333,10 +333,13 @@ def run_sync(dry_run: bool | None = None) -> dict:
             if results["dry_run"]:
                 engine.emit_alert(c, "finance_sync_dry", "info", msg, "/finance", {})
 
+        ignored = set(engine.get_setting(c, "finance_sync_ignored", []) or [])
+
         def propose_and_log(propose, already, source):
             for p in propose():
                 try:
-                    if not p.get("external_id") or already(p["source"], p["external_id"]):
+                    if not p.get("external_id") or p["external_id"] in ignored \
+                            or already(p["source"], p["external_id"]):
                         continue
                     surface(_log_proposed(c, p, accounts, results["dry_run"]))
                 except Exception as e:

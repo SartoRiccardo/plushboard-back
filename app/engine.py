@@ -108,6 +108,8 @@ SEEDS: dict[str, object] = {
     "finance_accounts": {"stripe_dare": None, "paypal_dare": None,
                          "stripe_avere": None, "paypal_avere": None},
     "finance_sync_dry_run": True,
+    # external_ids to never book (personal PayPal activity: top-ups, Steam…)
+    "finance_sync_ignored": [],
 }
 
 

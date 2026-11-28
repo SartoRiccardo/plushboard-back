@@ -358,6 +358,9 @@ def _validate_setting(k: str, v) -> None:
     elif k == "retention_days":
         if not (isinstance(v, int) and v > 0):
             raise HTTPException(400, "retention_days must be a positive int")
+    elif k == "finance_sync_ignored":
+        if not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
+            raise HTTPException(400, "finance_sync_ignored must be a list of ids")
     elif k in ("intervals", "enabled"):
         if not isinstance(v, dict):
             raise HTTPException(400, f"{k} must be an object")
