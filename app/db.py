@@ -196,7 +196,7 @@ MACRO_SEED = [
     ("Plush sample", "{name} ≈ €{eur}",
      [{"name": "name", "kind": "text"}, {"name": "cost_usd", "kind": "money_usd"}],
      [("Campioni", "dare", "cost_usd", "USD"), ("Banca", "avere", "cost_usd", "USD")]),
-    ("Plush sample (EUR)", "{name}",
+    ("Plush Importing Fees", "{name}",
      [{"name": "name", "kind": "text"}, {"name": "cost_eur", "kind": "money_eur"}],
      [("Campioni", "dare", "cost_eur", "EUR"), ("Banca", "avere", "cost_eur", "EUR")]),
     ("Shipping invoice", "{name}",
