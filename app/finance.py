@@ -111,16 +111,20 @@ def movements_page(c, page: int, per_page: int) -> dict:
     if heads:
         q = ",".join("?" * len(heads))
         for r in c.execute(
-            f"SELECT l.movement_id, a.name, l.dare, l.avere, l.eur_amount"
-            f" FROM movement_legs l JOIN accounts a ON a.id=l.account_id"
+            f"SELECT l.movement_id, a.name, a.dare_increases, l.dare, l.avere,"
+            f" l.eur_amount FROM movement_legs l JOIN accounts a ON a.id=l.account_id"
             f" WHERE l.movement_id IN ({q})", [h["id"] for h in heads],
         ):
             legs.setdefault(r["movement_id"], []).append(r)
     items = [
         {**dict(h),
-         "dare_accounts": [r["name"] for r in legs.get(h["id"], []) if r["dare"] > 0],
-         "avere_accounts": [r["name"] for r in legs.get(h["id"], []) if r["avere"] > 0],
-         "eur_amount": sum(r["eur_amount"] for r in legs.get(h["id"], []))}
+         "legs": [{"account": r["name"], "side": "dare" if r["dare"] > 0 else "avere",
+                   "dare_increases": bool(r["dare_increases"]),
+                   "eur_amount": r["eur_amount"]} for r in legs.get(h["id"], [])],
+         # a balanced movement has dare_sum == avere_sum == its size; summing
+         # every leg would report twice the size
+         "eur_amount": sum(r["eur_amount"] for r in legs.get(h["id"], [])
+                           if r["dare"] > 0)}
         for h in heads
     ]
     return {"items": items, "total": total, "page": page,
