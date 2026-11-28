@@ -5,7 +5,7 @@ classifies them, and — unless `finance_sync_dry_run` is true or the finance
 account mapping is unset — logs movements:
 
 - Stripe charge with Ko-fi metadata  → tip   → avere = finance_accounts.kofi_avere
-- Stripe charge without it, succeeded → sale → avere = finance_accounts.sales_avere
+- Stripe charge without it, succeeded → sale → avere = finance_accounts.stripe_avere
   (product attribution: fetch the public receipt page, match line-item names
    against the Products table — the charge total includes shipping, so amount
    matching is wrong; receipt matching is exact. Verified 2026-10-07:
@@ -207,7 +207,8 @@ def _log_proposed(c, p: dict, accounts: dict, dry_run: bool) -> str:
         ]
     else:
         dare = accounts.get("paypal_dare" if p["source"] == "paypal" else "stripe_dare")
-        avere = accounts.get("sales_avere")
+        avere = accounts.get("stripe_avere" if p["source"] == "stripe"
+                             else "paypal_avere")
         desc = ("Stripe sale" if p["source"] == "stripe" else "PayPal payment") + \
             (f" — {p['product']}" if p.get("product") else "")
         if p.get("subject"):
@@ -265,7 +266,9 @@ def run_sync(dry_run: bool | None = None) -> dict:
         accounts = engine.get_setting(c, "finance_accounts", {}) or {}
         if dry_run is None:
             dry_run = engine.get_setting(c, "finance_sync_dry_run", True)
-        configured = all(accounts.get(k) for k in ("stripe_dare", "sales_avere"))
+        configured = all(accounts.get(k)
+                         for k in ("stripe_dare", "stripe_avere",
+                                   "paypal_dare", "paypal_avere"))
         results["dry_run"] = dry_run or not configured
         since_ts = _stripe_since(c)
         since_date = datetime.fromtimestamp(since_ts, timezone.utc).date().isoformat()

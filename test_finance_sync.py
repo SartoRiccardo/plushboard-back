@@ -59,7 +59,8 @@ with db.db() as c:
         "INSERT INTO products(name, unit_price, currency, created_at)"
         " VALUES('Nareko Plush', 48.0, 'USD', ?)", (engine.now_iso(),))
     engine.set_setting(c, "finance_accounts", {
-        "stripe_dare": None, "sales_avere": None, "kofi_avere": None})
+        "stripe_dare": None, "stripe_avere": None, "paypal_dare": None,
+        "paypal_avere": None, "kofi_avere": None})
 
 # dry-run, unconfigured: both charges propose, nothing inserts
 r = finance_sync.run_sync()
@@ -86,7 +87,8 @@ with db.db() as c:
     c.execute("INSERT INTO accounts(id, name, dare_increases, created_at)"
               " VALUES(6,'Magazzino',1,?)", (engine.now_iso(),))
     engine.set_setting(c, "finance_accounts", {
-        "stripe_dare": 1, "sales_avere": 2, "kofi_avere": 3})
+        "stripe_dare": 1, "stripe_avere": 2, "paypal_dare": 1,
+        "paypal_avere": 2, "kofi_avere": 3})
     engine.set_setting(c, "finance_sync_dry_run", False)
 
 r = finance_sync.run_sync()
