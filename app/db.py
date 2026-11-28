@@ -190,17 +190,17 @@ def engine_now() -> str:
 # the owner's quick-insert templates; seeded once (table empty); account
 # names resolve to ids at seed time so later renames don't break them
 MACRO_SEED = [
-    ("Plush shipping", "{name} ≈ €{eur}",
+    ("Plush shipping", "{name} - x100 units ≈ €{eur}",
      [{"name": "name", "kind": "text"}, {"name": "cost_usd", "kind": "money_usd"}],
      [("Magazzino", "dare", "cost_usd", "USD"), ("Banca", "avere", "cost_usd", "USD")]),
-    ("Plush sample", "{name} ≈ €{eur}",
+    ("Plush sample", "{name} - Sample GotGift ≈ €{eur}",
      [{"name": "name", "kind": "text"}, {"name": "cost_usd", "kind": "money_usd"}],
      [("Campioni", "dare", "cost_usd", "USD"), ("Banca", "avere", "cost_usd", "USD")]),
     ("Plush Importing Fees", "{name}",
      [{"name": "name", "kind": "text"}, {"name": "cost_eur", "kind": "money_eur"}],
      [("Campioni", "dare", "cost_eur", "EUR"), ("Banca", "avere", "cost_eur", "EUR")]),
-    ("Shipping invoice", "{name}",
-     [{"name": "name", "kind": "text"}, {"name": "cost_eur", "kind": "money_eur"}],
+    ("Shipping invoice", "PosteItaliane Invoice",
+     [{"name": "cost_eur", "kind": "money_eur"}],
      [("Spedizione", "dare", "cost_eur", "EUR"), ("Banca", "avere", "cost_eur", "EUR")]),
 ]
 
