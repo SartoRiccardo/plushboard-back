@@ -32,9 +32,15 @@ KOFI = {
 }
 
 # --- mocks ---
+PAYOUT = {"id": "txn_po1", "payout": "po_1", "amount": -5000,
+          "currency": "eur", "created": 1791209298,
+          "fee_details": {"fee": {"amount": 200}}}
+
 def _fake_stripe_get(path, **params):
     if path.startswith("/balance_transactions/"):
         return {"fee": 297}  # €/$2.97 processor fee on the $59.97 charge
+    if path == "/balance/history":
+        return {"data": [PAYOUT]}
     return {"data": [CHARGE, KOFI]}
 
 finance_sync._stripe_get = _fake_stripe_get
@@ -86,6 +92,10 @@ with db.db() as c:
               " VALUES(5,'Costo del venduto',1,?)", (engine.now_iso(),))
     c.execute("INSERT INTO accounts(id, name, dare_increases, created_at)"
               " VALUES(6,'Magazzino',1,?)", (engine.now_iso(),))
+    c.execute("INSERT INTO accounts(id, name, dare_increases, created_at)"
+              " VALUES(7,'Banca',1,?)", (engine.now_iso(),))
+    c.execute("INSERT INTO accounts(id, name, dare_increases, created_at)"
+              " VALUES(8,'Banca (Stripe)',1,?)", (engine.now_iso(),))
     engine.set_setting(c, "finance_accounts", {
         "stripe_dare": 1, "stripe_avere": 2, "paypal_dare": 1,
         "paypal_avere": 2, "kofi_avere": 3})
@@ -100,7 +110,7 @@ with db.db() as q:
                      " l.eur_amount FROM movement_legs l"
                      " JOIN movements m ON m.id=l.movement_id"
                      " ORDER BY m.id, l.id").fetchall()
-assert n == 2, n
+assert n == 3, n  # sale + tip + payout
 sale = heads[0]
 assert sale["description"] == "Stripe sale — Nareko Plush", sale["description"]
 assert sale["currency"] == "USD" and sale["rate"] == 0.9
@@ -121,11 +131,16 @@ tip = heads[1]
 assert tip["description"] == "Ko-fi tip" and tip["external_id"] == "ch_kofi1"
 tip_legs = [l for l in legs if l["external_id"] == "ch_kofi1"]
 assert {l["account_id"] for l in tip_legs} == {1, 3}
+# payout: dare Banca net + Commissioni fee / avere Banca (Stripe) gross
+po_legs = [l for l in legs if l["external_id"] == "po_1"]
+assert len(po_legs) == 3, po_legs
+by = {l["account_id"]: l for l in po_legs}
+assert by[7]["dare"] == 48.0 and by[4]["dare"] == 2.0 and by[8]["avere"] == 50.0
 
 # dedupe: second run logs nothing new
 r = finance_sync.run_sync()
 with db.db() as q:
     n = q.execute("SELECT COUNT(*) AS n FROM movements").fetchone()["n"]
-assert n == 2, n
+assert n == 3, n
 
 print("finance sync ok")

@@ -85,6 +85,39 @@ def _account_by_name(c, name: str) -> int | None:
     return row["id"] if row else None
 
 
+def propose_payouts(c, since_ts: float) -> list[dict]:
+    """Paid Stripe payouts (balance → bank) as ledger transfers:
+    dare Banca (net), dare Commissioni (fee), avere Banca (Stripe) (gross).
+    The Stripe-balance side is already credited by sale/tip movements, so
+    payouts complete the money's path without double-counting income."""
+    data = _stripe_get("/balance/history", limit=100, **{"type": "payout"})
+    bank = _account_by_name(c, "Banca")
+    fees = _account_by_name(c, "Commissioni")
+    stripe_bal = _account_by_name(c, "Banca (Stripe)")
+    out = []
+    for tx in data.get("data", []):
+        amount = -tx.get("amount", 0) / 100  # payouts are negative, in cents
+        if amount <= 0:
+            continue
+        fee = sum(f.get("amount", 0) for f in tx.get("fee_details", {}).values()) / 100
+        net = round(amount - fee, 2)
+        date = datetime.fromtimestamp(tx.get("created", 0), tz=engine.ROME).date().isoformat()
+        out.append({
+            "source": "stripe_payout",
+            "external_id": tx.get("payout"),
+            "date": date,
+            "amount": amount,
+            "currency": tx.get("currency", "eur").upper(),
+            "kind": "payout",
+            "fee": fee,
+            "net": net,
+            "bank": bank,
+            "fees": fees,
+            "stripe_balance": stripe_bal,
+        })
+    return out
+
+
 def _stripe_since(c) -> float:
     ts = engine.get_setting(c, "finance_sync_since")
     if ts:
@@ -197,6 +230,25 @@ def _already_logged(c, source: str, external_id: str) -> bool:
 def _log_proposed(c, p: dict, accounts: dict, dry_run: bool) -> str:
     rate = finance.usd_rate(c, p["date"]) if p["currency"] == "USD" else None
     eur = round(p["amount"] * rate, 2) if rate else p["amount"]
+    if p["kind"] == "payout":
+        legs = None
+        if p.get("bank") and p.get("stripe_balance"):
+            legs = [
+                {"account_id": p["bank"], "dare": p["net"], "avere": 0},
+                {"account_id": p["stripe_balance"], "dare": 0, "avere": p["amount"]},
+            ]
+            if p.get("fee") and p.get("fees"):
+                legs.insert(1, {"account_id": p["fees"], "dare": p["fee"], "avere": 0})
+        desc = "Stripe payout to bank"
+        if dry_run or legs is None:
+            return (f"dry-run: would log payout {p['amount']:.2f} {p['currency']}"
+                    f" (€{eur:.2f}) — {desc} [{p['external_id']}]")
+        finance.create_movement(
+            c, p["date"], desc, p["currency"], legs,
+            source="stripe_payout", external_id=p["external_id"],
+            rate=rate if p["currency"] == "USD" else None,
+        )
+        return f"logged payout {p['amount']:.2f} {p['currency']} — {desc}"
     if p["kind"] == "kofi":
         dare = accounts.get("stripe_dare")
         avere = accounts.get("kofi_avere")
@@ -282,7 +334,7 @@ def run_sync(dry_run: bool | None = None) -> dict:
         def propose_and_log(propose, already, source):
             for p in propose():
                 try:
-                    if already(p["source"], p["external_id"]):
+                    if not p.get("external_id") or already(p["source"], p["external_id"]):
                         continue
                     surface(_log_proposed(c, p, accounts, results["dry_run"]))
                 except Exception as e:
@@ -293,6 +345,11 @@ def run_sync(dry_run: bool | None = None) -> dict:
                             lambda s, x: _already_logged(c, s, x), "stripe")
         except Exception as e:
             results["errors"].append(f"stripe: {e}")
+        try:
+            propose_and_log(lambda: propose_payouts(c, since_ts),
+                            lambda s, x: _already_logged(c, s, x), "payout")
+        except Exception as e:
+            results["errors"].append(f"payout: {e}")
         try:
             propose_and_log(lambda: propose_paypal(c, since_date),
                             lambda s, x: _already_logged(c, s, x), "paypal")
