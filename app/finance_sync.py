@@ -91,8 +91,7 @@ def propose_payouts(c, since_ts: float) -> list[dict]:
     The Stripe-balance side is already credited by sale/tip movements, so
     payouts complete the money's path without double-counting income."""
     data = _stripe_get("/payouts", limit=100, status="paid",
-                       **{"created[gte]": int(since_ts),
-                          "expand[]": "data.transaction"})
+                       **{"created[gte]": int(since_ts)})
     bank = _account_by_name(c, "Banca")
     fees = _account_by_name(c, "Commissioni")
     stripe_bal = _account_by_name(c, "Banca (Stripe)")
@@ -101,9 +100,11 @@ def propose_payouts(c, since_ts: float) -> list[dict]:
         amount = p.get("amount", 0) / 100
         if amount <= 0:
             continue
-        # expanded balance transaction carries fee_details: [{amount: cents}]
-        tx = p.get("transaction") or {}
-        fee = sum(f.get("amount", 0) for f in tx.get("fee_details", [])) / 100
+        # the payout's balance transaction carries fee_details: [{amount: ¢}]
+        tx = _stripe_get("/balance_history", limit=1,
+                         **{"type": "payout", "payout": p.get("id")})
+        fee_details = (tx.get("data") or [{}])[0].get("fee_details", [])
+        fee = sum(f.get("amount", 0) for f in fee_details) / 100
         net = round(amount - fee, 2)
         created = p.get("arrival_date") or p.get("created") or 0
         date = datetime.fromtimestamp(created, tz=engine.ROME).date().isoformat()
