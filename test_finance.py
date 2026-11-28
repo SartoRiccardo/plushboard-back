@@ -203,6 +203,10 @@ with TestClient(app) as c:
             " WHERE movement_id=? ORDER BY id", (mid,)).fetchall()
         assert [(l["dare"], l["avere"], l["eur_amount"]) for l in legs] == [
             (10, 0, 9.0), (0, 10, 9.0), (2, 0, 2.0), (0, 2, 2.0)]
+        # header rate: EUR dare / USD dare (not dare+avere — that halves it)
+        rate = d.execute("SELECT rate FROM movements WHERE id=?",
+                         (mid,)).fetchone()["rate"]
+        assert abs(rate - 0.9) < 1e-6, rate
     # unbalanced per currency → 400
     r = c.post("/api/finance/movements/multi", json={
         "date": "2026-10-03", "description": "bad",

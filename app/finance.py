@@ -130,13 +130,25 @@ def create_multi_movement(c, date: str, description: str,
             if abs(s["dare"] - s["avere"]) > 0.01:
                 raise HTTPException(400, f"unbalanced {cur}: dare {s['dare']}"
                                          f" != avere {s['avere']}")
-    usd_total = (sums.get("USD", {}).get("dare", 0.0)
-                 + sums.get("USD", {}).get("avere", 0.0))
+    # header rate: EUR per USD, from USD legs only (EUR legs would inflate
+    # it). USD dare when present (all-USD macro / PayPal movements), else the
+    # USD avere (mixed Stripe sales: dare side is EUR).
+    usd_dare = [l for l in normalized
+                if l["currency"] == "USD" and l["side"] == "dare"]
+    usd_avere = [l for l in normalized
+                 if l["currency"] == "USD" and l["side"] == "avere"]
+    if usd_dare:
+        rate_hdr = round(sum(l["eur_amount"] for l in usd_dare)
+                         / sum(l["amount"] for l in usd_dare), 6)
+    elif usd_avere:
+        rate_hdr = round(sum(l["eur_amount"] for l in usd_avere)
+                         / sum(l["amount"] for l in usd_avere), 6)
+    else:
+        rate_hdr = None
     cur = c.execute(
         "INSERT INTO movements(date, description, currency, rate, source,"
         " external_id, created_at) VALUES(?,?,?,?,?,?,?)",
-        (date, description, legs[0]["currency"],
-         round(eur_sums["dare"] / usd_total, 6) if usd_total else None,
+        (date, description, legs[0]["currency"], rate_hdr,
          source, external_id, engine.now_iso()),
     )
     c.executemany(
