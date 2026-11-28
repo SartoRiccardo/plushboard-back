@@ -165,21 +165,54 @@ def propose_stripe(c, since_ts: float) -> list[dict]:
     return out
 
 
+def _paypal_get(path: str) -> dict:
+    r = httpx.get(f"{PAYPAL_BASE}{path}",
+                  headers={"Authorization": f"Bearer {_paypal_token()}"}, timeout=30)
+    r.raise_for_status()
+    return r.json()
+
+
+def _paypal_product(ref: str, product_names: list[str]) -> str | None:
+    """Capture → checkout order → line items: the reporting feed has no
+    product info (subject/note are NULL on Ko-fi/Bagisto payments), but the
+    order's purchase_units carry names + SKUs."""
+    try:
+        cap = _paypal_get(f"/v2/payments/captures/{ref}")
+        oid = (cap.get("supplementary_data", {}).get("related_ids", {})
+               .get("order_id"))
+        if not oid:
+            return None
+        order = _paypal_get(f"/v2/checkout/orders/{oid}")
+        items = order.get("purchase_units", [{}])[0].get("items", [])
+        if not items:
+            return None
+        name = items[0].get("name", "")
+        for p in product_names:  # exact first, then token fallback
+            if name.lower() == p.lower():
+                return p
+        for p in product_names:
+            head = p.split()[0] if p.split() else p
+            if len(head) >= 4 and head.lower() in name.lower():
+                return p
+    except Exception:
+        return None
+    return None
+
+
 def propose_paypal(c, since_date: str) -> list[dict]:
     # window is clamped to PayPal's hard 31-day reporting limit
     since_date = max(since_date, (datetime.now(timezone.utc)
                                   - timedelta(days=30)).date().isoformat())
-    token = _paypal_token()
+    product_names = [p["name"] for p in finance.products_list(c)]
     r = httpx.get(f"{PAYPAL_BASE}/v1/reporting/transactions",
                   params={"start_date": f"{since_date}T00:00:00Z",
                           "end_date": datetime.now(timezone.utc)
                           .strftime("%Y-%m-%dT%H:%M:%SZ"),
                           "fields": "all", "per_page": 100},
-                  headers={"Authorization": f"Bearer {token}"}, timeout=30)
+                  headers={"Authorization": f"Bearer {_paypal_token()}"}, timeout=30)
     if r.status_code == 403:
         raise RuntimeError("PayPal Transaction Search API not enabled for this app")
     r.raise_for_status()
-    product_names = [p["name"] for p in finance.products_list(c)]
     out = []
     for tx in r.json().get("transaction_details", []):
         ti = tx.get("transaction_info", {})
@@ -187,17 +220,14 @@ def propose_paypal(c, since_date: str) -> list[dict]:
             continue
         amt = ti.get("transaction_amount") or {}
         value = float(amt.get("value") or 0)
-        # income only (mono-account: negatives are fees/payouts); noise floor
-        # for the ±1 currency-conversion micro-tx pairs
-        if value < 2.0:
+        # payments received only (T0006): everything else on this account —
+        # personal spend, top-ups, Apple/Steam — stays out of the ledger
+        if value < 2.0 or ti.get("transaction_event_code") != "T0006":
             continue
-        subject = ti.get("transaction_subject") or ""
-        note = ti.get("transaction_note") or ""
-        product = next((n for n in product_names
-                        if n.lower()[:6] in (subject + note).lower()), None)
         fee = ti.get("fee_amount") or {}
         fee_val = abs(float(fee.get("value") or 0))
         fee_cur = (fee.get("currency_code") or "").upper()
+        ref = ti.get("paypal_reference_id")
         out.append({
             "source": "paypal",
             "external_id": ti.get("transaction_id"),
@@ -208,23 +238,9 @@ def propose_paypal(c, since_date: str) -> list[dict]:
             # a fee quoted in another currency (converted payout) is unreliable
             # for leg math — drop it and book 2-leg
             "fee": fee_val if fee_cur == (amt.get("currency_code") or "USD") else None,
-            "product": product,
-            "subject": subject[:80],
+            "product": _paypal_product(ref, product_names) if ref else None,
+            "subject": (ti.get("transaction_subject") or "")[:80],
         })
-
-    # mono-account: transfers to the bank show up as +X (in) with a matching
-    # -X (out) within days — drop pairs so they don't misfile as income
-    for p in out[:]:
-        if p["amount"] < 0:
-            continue
-        pair = any(
-            q is not p and abs(q["amount"] + p["amount"]) < 0.01
-            and abs((datetime.fromisoformat(q["date"] + "T12:00:00Z")
-                     - datetime.fromisoformat(p["date"] + "T12:00:00Z")).days) <= 2
-            for q in out if q["amount"] < 0
-        )
-        if pair:
-            out.remove(p)
     return out
 
 
