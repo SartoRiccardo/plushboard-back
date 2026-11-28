@@ -101,7 +101,7 @@ def propose_payouts(c, since_ts: float) -> list[dict]:
         if amount <= 0:
             continue
         # the payout's balance transaction carries fee_details: [{amount: ¢}]
-        tx = _stripe_get("/balance_history", limit=1,
+        tx = _stripe_get("/balance/history", limit=1,
                          **{"type": "payout", "payout": p.get("id")})
         fee_details = (tx.get("data") or [{}])[0].get("fee_details", [])
         fee = sum(f.get("amount", 0) for f in fee_details) / 100

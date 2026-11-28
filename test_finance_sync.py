@@ -41,7 +41,7 @@ def _fake_stripe_get(path, **params):
         return {"fee": 297}  # €/$2.97 processor fee on the $59.97 charge
     if path == "/payouts":
         return {"data": [PAYOUT]}
-    if path == "/balance_history":
+    if path == "/balance/history":
         return {"data": [PAYOUT_TXN]}
     return {"data": [CHARGE, KOFI]}
 
