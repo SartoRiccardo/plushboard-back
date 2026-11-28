@@ -666,11 +666,12 @@ async def finance_macro_run(mid: int, body: FinanceMacroRunBody):
 
 
 @router.get("/finance/movements")
-async def finance_movements(page: int = Query(1), per_page: int = Query(25)):
+async def finance_movements(page: int = Query(1), per_page: int = Query(25),
+                            q: str | None = Query(None)):
     if page < 1 or not 1 <= per_page <= 100:
         raise HTTPException(400, "page must be >= 1 and per_page in 1..100")
     with db.db() as c:
-        return finance.movements_page(c, page, per_page)
+        return finance.movements_page(c, page, per_page, q=q)
 
 
 @router.post("/finance/movements")

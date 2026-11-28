@@ -143,9 +143,10 @@ def propose_stripe(c, since_ts: float) -> list[dict]:
         date = datetime.fromtimestamp(ch["created"], tz=engine.ROME).date().isoformat()
         gross = ch["amount"] / 100
         bt = ch.get("balance_transaction") or {}
-        net = bt.get("amount", ch["amount"]) / 100  # what the balance got
-        stripe_fee = sum(f.get("amount", 0)
-                         for f in bt.get("fee_details", [])) / 100
+        # bt.net (amount - fee) is the TRUE balance impact — verified against
+        # payouts: every Ko-fi batch nets out to exactly 0 after its payout.
+        net = bt.get("net", ch["amount"]) / 100
+        stripe_fee = round(bt.get("amount", ch["amount"]) / 100 - net, 2)
         app_fee = round(gross - net - stripe_fee, 2)  # Ko-fi's cut
         out.append({
             "source": "stripe",
@@ -322,16 +323,23 @@ def _log_proposed(c, p: dict, accounts: dict, dry_run: bool) -> str:
                      "eur_amount": prod["unit_price"]},
                 ]
     else:
+        # PayPal books in the payment's native currency with EUR legs derived
+        # from the fx rate — fee EUR is the residual (gross − net) so the
+        # movement balances in EUR to the cent (no independent per-leg rounding).
+        native = p["currency"]
+        net = round(gross - fees, 2)
+        net_eur = round(net * rate, 2) if rate else net
+        gross_eur = round(gross * rate, 2) if rate else gross
         legs = [
-            {"account_id": dare, "dare": gross, "avere": 0},
-            {"account_id": avere, "dare": 0, "avere": gross},
+            {"account_id": dare, "side": "dare", "amount": net,
+             "currency": native, "eur_amount": net_eur},
+            {"account_id": avere, "side": "avere", "amount": gross,
+             "currency": native, "eur_amount": gross_eur},
         ]
-        if net is not None and fees and fees_acc:
-            legs = [
-                {"account_id": dare, "dare": round(gross - fees, 2), "avere": 0},
-                {"account_id": fees_acc, "dare": fees, "avere": 0},
-                {"account_id": avere, "dare": 0, "avere": gross},
-            ]
+        if fees and fees_acc:
+            legs.insert(1, {"account_id": fees_acc, "side": "dare",
+                            "amount": fees, "currency": native,
+                            "eur_amount": gross_eur - net_eur})
         if p.get("product"):
             prod = next((x for x in finance.products_list(c)
                          if x["name"] == p["product"]), None)
@@ -339,30 +347,30 @@ def _log_proposed(c, p: dict, accounts: dict, dry_run: bool) -> str:
             inv_acc = _account_by_name(c, "Magazzino")
             if prod and cogs_acc and inv_acc:
                 price, pcur = prod["unit_price"], prod["currency"]
-                if pcur == p["currency"]:
-                    native_cogs = price
-                elif p["currency"] == "USD" and pcur == "EUR" and rate:
+                if pcur == native:
+                    native_cogs, cogs_eur = price, \
+                        (price if pcur == "EUR" else round(price * rate, 2))
+                elif native == "USD" and pcur == "EUR" and rate:
                     native_cogs = round(price / rate, 2)
+                    cogs_eur = price
                 else:
                     native_cogs = None  # ponytail: crossed USD product/EUR charge unsupported
                 if native_cogs:
                     legs += [
-                        {"account_id": cogs_acc, "dare": native_cogs, "avere": 0},
-                        {"account_id": inv_acc, "dare": 0, "avere": native_cogs},
+                        {"account_id": cogs_acc, "side": "dare",
+                         "amount": native_cogs, "currency": native,
+                         "eur_amount": cogs_eur},
+                        {"account_id": inv_acc, "side": "avere",
+                         "amount": native_cogs, "currency": native,
+                         "eur_amount": cogs_eur},
                     ]
     if dry_run or not (dare and avere):
         return (f"dry-run: would log {p['amount']:.2f} {p['currency']} "
                 f"(€{eur:.2f}) — {desc} [{p['external_id']}]")
-    if p["source"] == "stripe":
-        finance.create_multi_movement(
-            c, p["date"], desc, legs,
-            source=p["source"], external_id=p["external_id"],
-        )
-    else:
-        finance.create_movement(
-            c, p["date"], desc, p["currency"], legs,
-            source=p["source"], external_id=p["external_id"], rate=rate,
-        )
+    finance.create_multi_movement(
+        c, p["date"], desc, legs,
+        source=p["source"], external_id=p["external_id"],
+    )
     return f"logged {p['amount']:.2f} {p['currency']} — {desc}"
 
 

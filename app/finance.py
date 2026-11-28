@@ -171,12 +171,16 @@ def account_balances(c) -> list[dict]:
     ]
 
 
-def movements_page(c, page: int, per_page: int) -> dict:
-    total = c.execute("SELECT COUNT(*) AS n FROM movements").fetchone()["n"]
+def movements_page(c, page: int, per_page: int, q: str | None = None) -> dict:
+    where, params = "", []
+    if q:
+        where, params = "WHERE description LIKE ?", [f"%{q}%"]
+    total = c.execute(
+        f"SELECT COUNT(*) AS n FROM movements {where}", params).fetchone()["n"]
     heads = c.execute(
         "SELECT id, date, description, currency, source FROM movements"
-        " ORDER BY date DESC, id DESC LIMIT ? OFFSET ?",
-        (per_page, (page - 1) * per_page),
+        f" {where} ORDER BY date DESC, id DESC LIMIT ? OFFSET ?",
+        params + [per_page, (page - 1) * per_page],
     ).fetchall()
     legs: dict[int, list] = {}
     if heads:

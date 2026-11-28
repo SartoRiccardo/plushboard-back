@@ -20,7 +20,7 @@ CHARGE = {
     "metadata": {},
     "receipt_url": "https://pay.stripe.com/receipts/x",
     # expanded: net to balance 53.30 (Ko-fi app fee 3.70 + stripe fee 2.97)
-    "balance_transaction": {"amount": 5330,
+    "balance_transaction": {"amount": 5330, "net": 5033,
                             "fee_details": [{"amount": 297}]},
 }
 KOFI = {
@@ -116,18 +116,18 @@ assert n == 3, n  # sale + tip + payout
 sale = heads[0]
 assert sale["description"] == "Stripe sale — Nareko Plush", sale["description"]
 # mixed movement: header keeps the first leg's currency (EUR), rate is the
-# PROVIDER-realized USD→EUR conversion (56.27 / 59.97), not the fx mock
-assert sale["currency"] == "EUR" and abs(sale["rate"] - 0.938302) < 1e-6
+# PROVIDER-realized USD→EUR conversion (53.30 / 59.97), not the fx mock
+assert sale["currency"] == "EUR" and abs(sale["rate"] - 0.888778) < 1e-6
 assert sale["source"] == "stripe" and sale["external_id"] == "ch_test1"
 # mixed movement: bank net EUR + Commissioni fees EUR / Sales gross USD —
 # the EUR sums balance (Stripe settled in EUR, conversion fee included)
 sale_legs = [l for l in legs if l["external_id"] == "ch_test1"]
 assert len(sale_legs) == 3, sale_legs
 by_acc = {l["account_id"]: l for l in sale_legs}
-assert by_acc[1]["dare"] == 53.30            # Banca (Stripe) balance net
+assert by_acc[1]["dare"] == 50.33            # Banca (Stripe): bt.net (amount - fee)
 assert by_acc[4]["dare"] == 2.97             # Commissioni (conversion + processing)
 assert by_acc[2]["avere"] == 59.97           # Sales gross, native USD
-assert abs(by_acc[2]["eur_amount"] - 56.27) < 0.01  # 53.30 + 2.97
+assert abs(by_acc[2]["eur_amount"] - 53.30) < 0.01  # bt.amount: gross EUR
 eur_dare = by_acc[1]["eur_amount"] + by_acc[4]["eur_amount"]
 assert abs(eur_dare - by_acc[2]["eur_amount"]) < 0.01
 tip = heads[1]
@@ -145,5 +145,22 @@ r = finance_sync.run_sync()
 with db.db() as q:
     n = q.execute("SELECT COUNT(*) AS n FROM movements").fetchone()["n"]
 assert n == 3, n
+
+# paypal booking takes the fee: dare net + Commissioni fee / avere gross
+with db.db() as c:
+    accounts = engine.get_setting(c, "finance_accounts", {})
+    finance_sync._log_proposed(c, {
+        "source": "paypal", "external_id": "pp_1", "date": "2026-11-01",
+        "amount": 60.0, "currency": "USD", "kind": "sale",
+        "fee": 2.48, "product": None, "subject": "",
+    }, accounts, False)
+    legs = c.execute("SELECT l.account_id, l.dare, l.avere FROM movement_legs l"
+                     " JOIN movements m ON m.id=l.movement_id"
+                     " WHERE m.external_id='pp_1'").fetchall()
+by = {l["account_id"]: dict(l) for l in legs}
+assert len(legs) == 3, legs
+assert by[1]["dare"] == 57.52            # PayPal balance net
+assert by[4]["dare"] == 2.48             # Commissioni
+assert by[2]["avere"] == 60.0            # Sales gross
 
 print("finance sync ok")
