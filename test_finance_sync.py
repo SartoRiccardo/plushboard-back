@@ -19,7 +19,9 @@ CHARGE = {
     "created": 1791209298,
     "metadata": {},
     "receipt_url": "https://pay.stripe.com/receipts/x",
-    "balance_transaction": "bt_test1",
+    # expanded: net to balance 53.30 (Ko-fi app fee 3.70 + stripe fee 2.97)
+    "balance_transaction": {"amount": 5330,
+                            "fee_details": [{"amount": 297}]},
 }
 KOFI = {
     "id": "ch_kofi1",
@@ -37,8 +39,6 @@ PAYOUT = {"id": "po_1", "amount": 5000, "currency": "eur",
 PAYOUT_TXN = {"fee_details": [{"amount": 200}]}
 
 def _fake_stripe_get(path, **params):
-    if path.startswith("/balance_transactions/"):
-        return {"fee": 297}  # €/$2.97 processor fee on the $59.97 charge
     if path == "/payouts":
         return {"data": [PAYOUT]}
     if path == "/balance/history":
@@ -115,20 +115,21 @@ with db.db() as q:
 assert n == 3, n  # sale + tip + payout
 sale = heads[0]
 assert sale["description"] == "Stripe sale — Nareko Plush", sale["description"]
-assert sale["currency"] == "USD" and sale["rate"] == 0.9
+# mixed movement: header keeps the first leg's currency (EUR), rate is the
+# PROVIDER-realized USD→EUR conversion (56.27 / 59.97), not the fx mock
+assert sale["currency"] == "EUR" and abs(sale["rate"] - 0.938302) < 1e-6
 assert sale["source"] == "stripe" and sale["external_id"] == "ch_test1"
-# full ledger shape: bank net, fees, COGS dare / sales, inventory avere
+# mixed movement: bank net EUR + Commissioni fees EUR / Sales gross USD —
+# the EUR sums balance (Stripe settled in EUR, conversion fee included)
 sale_legs = [l for l in legs if l["external_id"] == "ch_test1"]
-assert len(sale_legs) == 5, sale_legs
+assert len(sale_legs) == 3, sale_legs
 by_acc = {l["account_id"]: l for l in sale_legs}
-assert by_acc[1]["dare"] == 57.0            # 59.97 − 2.97 net payout
-assert by_acc[4]["dare"] == 2.97            # Commissioni fee
-assert by_acc[5]["dare"] == 48.0            # Costo del venduto @ unit_price
-assert by_acc[6]["avere"] == 48.0           # Magazzino
-assert by_acc[2]["avere"] == 59.97          # Sales gross
-dare_sum = sum(l["dare"] for l in sale_legs)
-avere_sum = sum(l["avere"] for l in sale_legs)
-assert abs(dare_sum - avere_sum) < 0.01, (dare_sum, avere_sum)
+assert by_acc[1]["dare"] == 53.30            # Banca (Stripe) balance net
+assert by_acc[4]["dare"] == 2.97             # Commissioni (conversion + processing)
+assert by_acc[2]["avere"] == 59.97           # Sales gross, native USD
+assert abs(by_acc[2]["eur_amount"] - 56.27) < 0.01  # 53.30 + 2.97
+eur_dare = by_acc[1]["eur_amount"] + by_acc[4]["eur_amount"]
+assert abs(eur_dare - by_acc[2]["eur_amount"]) < 0.01
 tip = heads[1]
 assert tip["description"] == "Ko-fi tip" and tip["external_id"] == "ch_kofi1"
 tip_legs = [l for l in legs if l["external_id"] == "ch_kofi1"]

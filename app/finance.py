@@ -86,11 +86,11 @@ def create_movement(c, date: str, description: str, currency: str, legs: list[di
 def create_multi_movement(c, date: str, description: str,
                           legs: list[dict], source: str = "manual",
                           external_id: str | None = None) -> dict:
-    """Mixed-currency movement, importer semantics: each leg carries its own
-    {account_id, side, amount, currency}; dare and avere must balance PER
-    CURRENCY (Σ$ dare == Σ$ avere, Σ€ dare == Σ€ avere, within 0.01). EUR
-    legs convert 1:1, USD legs at the day's fx rate. The movement header
-    keeps the first leg's currency/rate, legs keep verbatim eur_amounts."""
+    """Mixed-currency movement. Each leg: {account_id, side, amount,
+    currency, eur_amount?}. Without eur_amount, dare and avere must balance
+    PER CURRENCY; with explicit eur_amounts (provider-truth conversions,
+    e.g. Stripe settling USD→EUR), the balance check runs on the EUR sums
+    instead. EUR legs convert 1:1, USD legs at the day's fx rate."""
     try:
         datetime.strptime(date, "%Y-%m-%d")
     except (TypeError, ValueError):
@@ -98,6 +98,11 @@ def create_multi_movement(c, date: str, description: str,
     if len(legs) < 2:
         raise HTTPException(400, "a movement needs at least 2 legs")
     sums: dict[str, dict[str, float]] = {}
+    eur_sums = {"dare": 0.0, "avere": 0.0}
+    explicit_eur = False
+    normalized = []
+    rate = usd_rate(c, date) if any(
+        leg["currency"] == "USD" for leg in legs) else None
     for leg in legs:
         if leg["side"] not in ("dare", "avere"):
             raise HTTPException(400, "side must be dare or avere")
@@ -107,19 +112,31 @@ def create_multi_movement(c, date: str, description: str,
             raise HTTPException(400, "amount must be > 0")
         if not _account_exists(c, leg["account_id"]):
             raise HTTPException(400, f"account {leg['account_id']} does not exist")
+        if leg.get("eur_amount") is not None:
+            explicit_eur = True
+        else:
+            leg = {**leg, "eur_amount": round(leg["amount"] * rate, 2)
+                   if rate and leg["currency"] == "USD" else leg["amount"]}
+        normalized.append(leg)
         sums.setdefault(leg["currency"], {"dare": 0.0, "avere": 0.0})
         sums[leg["currency"]][leg["side"]] += leg["amount"]
-    for cur, s in sums.items():
-        if abs(s["dare"] - s["avere"]) > 0.01:
-            raise HTTPException(400, f"unbalanced {cur}: dare {s['dare']} != avere {s['avere']}")
-    rate = usd_rate(c, date) if "USD" in sums else None
-    eur_of = lambda leg: (round(leg["amount"] * rate, 2) if leg["currency"] == "USD"
-                          else leg["amount"])
+        eur_sums[leg["side"]] += leg["eur_amount"]
+    if explicit_eur:
+        if abs(eur_sums["dare"] - eur_sums["avere"]) > 0.01:
+            raise HTTPException(400, f"unbalanced EUR: dare {eur_sums['dare']:.2f}"
+                                     f" != avere {eur_sums['avere']:.2f}")
+    else:
+        for cur, s in sums.items():
+            if abs(s["dare"] - s["avere"]) > 0.01:
+                raise HTTPException(400, f"unbalanced {cur}: dare {s['dare']}"
+                                         f" != avere {s['avere']}")
+    usd_total = (sums.get("USD", {}).get("dare", 0.0)
+                 + sums.get("USD", {}).get("avere", 0.0))
     cur = c.execute(
         "INSERT INTO movements(date, description, currency, rate, source,"
         " external_id, created_at) VALUES(?,?,?,?,?,?,?)",
         (date, description, legs[0]["currency"],
-         rate if legs[0]["currency"] == "USD" else None,
+         round(eur_sums["dare"] / usd_total, 6) if usd_total else None,
          source, external_id, engine.now_iso()),
     )
     c.executemany(
@@ -128,7 +145,7 @@ def create_multi_movement(c, date: str, description: str,
         [(cur.lastrowid, leg["account_id"],
           leg["amount"] if leg["side"] == "dare" else 0,
           leg["amount"] if leg["side"] == "avere" else 0,
-          eur_of(leg)) for leg in legs],
+          leg["eur_amount"]) for leg in normalized],
     )
     return {"ok": True, "id": cur.lastrowid}
 
