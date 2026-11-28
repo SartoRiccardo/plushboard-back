@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -100,6 +101,19 @@ CREATE TABLE IF NOT EXISTS fx_rates (
   rate REAL NOT NULL,
   fetched_at TEXT NOT NULL
 );
+
+-- quick-insert movement templates: legs reference accounts by ID (resolved
+-- once at seed time — renames must not break macros), amounts are arithmetic
+-- expressions over the macro's inputs; {name}/{eur} in the description
+-- template get substituted at run time
+CREATE TABLE IF NOT EXISTS movement_macros (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  description_template TEXT NOT NULL,
+  inputs TEXT NOT NULL,  -- JSON [{name, kind: text|money_usd|money_eur}]
+  legs TEXT NOT NULL,    -- JSON [{account_id, side, amount_expr, currency}]
+  created_at TEXT NOT NULL
+);
 """
 
 
@@ -136,6 +150,7 @@ def init_db() -> None:
                 if "duplicate column" not in str(e).lower():
                     raise
         _seed_categories(c)
+        _seed_macros(c)
 
 
 # the owner's grouping of the ledger accounts, seeded once (table empty) so a
@@ -170,3 +185,38 @@ def _seed_categories(c) -> None:
 def engine_now() -> str:
     from . import engine
     return engine.now_iso()
+
+
+# the owner's quick-insert templates; seeded once (table empty); account
+# names resolve to ids at seed time so later renames don't break them
+MACRO_SEED = [
+    ("Plush shipping", "{name} ≈ €{eur}",
+     [{"name": "name", "kind": "text"}, {"name": "cost_usd", "kind": "money_usd"}],
+     [("Magazzino", "dare", "cost_usd", "USD"), ("Banca", "avere", "cost_usd", "USD")]),
+    ("Plush sample", "{name} ≈ €{eur}",
+     [{"name": "name", "kind": "text"}, {"name": "cost_usd", "kind": "money_usd"}],
+     [("Campioni", "dare", "cost_usd", "USD"), ("Banca", "avere", "cost_usd", "USD")]),
+    ("Plush sample (EUR)", "{name}",
+     [{"name": "name", "kind": "text"}, {"name": "cost_eur", "kind": "money_eur"}],
+     [("Campioni", "dare", "cost_eur", "EUR"), ("Banca", "avere", "cost_eur", "EUR")]),
+    ("Shipping invoice", "{name}",
+     [{"name": "name", "kind": "text"}, {"name": "cost_eur", "kind": "money_eur"}],
+     [("Spedizione", "dare", "cost_eur", "EUR"), ("Banca", "avere", "cost_eur", "EUR")]),
+]
+
+
+def _seed_macros(c) -> None:
+    if c.execute("SELECT 1 FROM movement_macros LIMIT 1").fetchone():
+        return
+    names = {r["name"]: r["id"] for r in c.execute("SELECT id, name FROM accounts")}
+    now = engine_now()
+    for name, desc, inputs, legs in MACRO_SEED:
+        resolved = [{"account_id": names[acc], "side": side,
+                     "amount_expr": expr, "currency": cur}
+                    for acc, side, expr, cur in legs if acc in names]
+        if not resolved:
+            continue  # e.g. a test DB without the ledger's accounts
+        c.execute(
+            "INSERT INTO movement_macros(name, description_template, inputs, legs,"
+            " created_at) VALUES(?,?,?,?,?)",
+            (name, desc, json.dumps(inputs), json.dumps(resolved), now))

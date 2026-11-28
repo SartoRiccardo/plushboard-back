@@ -212,4 +212,38 @@ with TestClient(app) as c:
         ]}, cookies=COOKIE)
     assert r.status_code == 400 and "unbalanced USD" in r.text, r.text
 
+# movement macros: CRUD + run (USD input converts at the day's rate)
+finance.usd_rate = lambda c_, date: 0.9
+r = c.post("/api/finance/macros", json={
+    "name": "Plush shipping",
+    "description_template": "{name} ≈ €{eur}",
+    "inputs": [{"name": "name", "kind": "text"},
+               {"name": "cost_usd", "kind": "money_usd"}],
+    "legs": [{"account": "Bank", "side": "dare", "amount_expr": "cost_usd",
+              "currency": "USD"},
+             {"account": "Sales", "side": "avere", "amount_expr": "cost_usd",
+              "currency": "USD"}]}, cookies=COOKIE)
+assert r.status_code == 200, r.text
+mid = r.json()["id"]
+# bad expression refused at write time
+r = c.post("/api/finance/macros", json={
+    "name": "broken", "description_template": "x", "inputs": [],
+    "legs": [{"account": "Bank", "side": "dare", "amount_expr": "cost_usd +",
+              "currency": "USD"}]}, cookies=COOKIE)
+assert r.status_code == 400
+r = c.post(f"/api/finance/macros/{mid}/run",
+           json={"date": "2026-11-28", "inputs": {"name": "Kaguya - 100x units",
+                                                  "cost_usd": 863.75}},
+           cookies=COOKIE)
+assert r.status_code == 200, r.text
+with db.db() as d:
+    m = d.execute("SELECT description FROM movements WHERE id=?",
+                  (r.json()["id"],)).fetchone()
+    legs = d.execute("SELECT dare, avere, eur_amount FROM movement_legs"
+                     " WHERE movement_id=?", (r.json()["id"],)).fetchall()
+assert m["description"] == "Kaguya - 100x units ≈ €777.38", m["description"]
+assert [(l["dare"], l["avere"]) for l in legs] == [(863.75, 0), (0, 863.75)]
+assert all(abs(l["eur_amount"] - 777.38) < 0.01 for l in legs)
+assert c.delete(f"/api/finance/macros/{mid}", cookies=COOKIE).status_code == 200
+
 print("finance ok")

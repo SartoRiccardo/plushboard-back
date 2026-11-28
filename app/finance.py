@@ -3,6 +3,7 @@ USD/EUR with FX. Stripe/PayPal are TBA — a future daemon will auto-log
 external charges with source='stripe'|'paypal' and dedupe on external_id;
 manual rows here stay untouched."""
 from datetime import datetime
+import json
 
 import httpx
 from fastapi import HTTPException
@@ -244,6 +245,133 @@ def reorder_accounts(c, items: list[dict]) -> None:
             raise HTTPException(400, f"category {cid} does not exist")
         c.execute("UPDATE accounts SET category_id=?, sort_order=? WHERE id=?",
                   (cid, order, aid))
+
+
+# --- movement macros (quick-insert templates) ---
+
+def macros_list(c) -> list[dict]:
+    return [dict(r) for r in c.execute(
+        "SELECT * FROM movement_macros ORDER BY id")]
+
+
+def macro_get(c, mid: int) -> dict | None:
+    row = c.execute("SELECT * FROM movement_macros WHERE id=?", (mid,)).fetchone()
+    return dict(row) if row else None
+
+
+def _macro_check(c, description_template: str, inputs: list, legs: list) -> None:
+    if not isinstance(inputs, list) or not isinstance(legs, list) or not legs:
+        raise HTTPException(400, "inputs and legs must be lists, legs non-empty")
+    names = [i.get("name") for i in inputs]
+    if len(names) != len(inputs) or any(not n for n in names):
+        raise HTTPException(400, "every input needs a name")
+    accs = {r["name"]: r["id"] for r in c.execute("SELECT id, name FROM accounts")}
+    for leg in legs:
+        if leg.get("account") not in accs:
+            raise HTTPException(400, f"unknown account '{leg.get('account')}'")
+        if leg.get("side") not in ("dare", "avere"):
+            raise HTTPException(400, "side must be dare or avere")
+        if leg.get("currency") not in CURRENCIES:
+            raise HTTPException(400, "currency must be EUR or USD")
+        if not isinstance(leg.get("amount_expr"), str) or not leg["amount_expr"].strip():
+            raise HTTPException(400, "amount_expr required")
+    # the expressions must compile before we ever run them
+    for leg in legs:
+        try:
+            compile(leg["amount_expr"], "<amount_expr>", "eval")
+        except SyntaxError as e:
+            raise HTTPException(400, f"bad amount_expr '{leg['amount_expr']}': {e}")
+    # {eur} needs at least one money input to exist
+    if "{eur}" in description_template and not any(
+            i["kind"].startswith("money") for i in inputs):
+        raise HTTPException(400, "{eur} in description needs a money input")
+
+
+def macro_create(c, name: str, description_template: str,
+                 inputs: list, legs: list) -> int:
+    if not name.strip():
+        raise HTTPException(400, "name required")
+    _macro_check(c, description_template, inputs, legs)
+    accs = {r["name"]: r["id"] for r in c.execute("SELECT id, name FROM accounts")}
+    resolved = [{**leg, "account_id": accs[leg.pop("account")]} for leg in legs]
+    cur = c.execute(
+        "INSERT INTO movement_macros(name, description_template, inputs, legs,"
+        " created_at) VALUES(?,?,?,?,?)",
+        (name.strip(), description_template, json.dumps(inputs),
+         json.dumps(resolved), engine.now_iso()))
+    return cur.lastrowid
+
+
+def macro_update(c, mid: int, fields: dict) -> None:
+    row = macro_get(c, mid)
+    if not row:
+        raise HTTPException(404, f"macro {mid} does not exist")
+    merged = {
+        "description_template": fields.get(
+            "description_template", row["description_template"]),
+        "inputs": fields.get("inputs", json.loads(row["inputs"])),
+        "legs": fields.get("legs", json.loads(row["legs"])),
+    }
+    _macro_check(c, merged["description_template"], merged["inputs"], merged["legs"])
+    accs = {r["name"]: r["id"] for r in c.execute("SELECT id, name FROM accounts")}
+    resolved = [{**leg, "account_id": accs[leg.pop("account")]} for leg in merged["legs"]]
+    c.execute(
+        "UPDATE movement_macros SET description_template=?, inputs=?, legs=? WHERE id=?",
+        (merged["description_template"], json.dumps(merged["inputs"]),
+         json.dumps(resolved), mid))
+
+
+def macro_delete(c, mid: int) -> None:
+    if not macro_get(c, mid):
+        raise HTTPException(404, f"macro {mid} does not exist")
+    c.execute("DELETE FROM movement_macros WHERE id=?", (mid,))
+
+
+def macro_run(c, mid: int, values: dict, date: str) -> dict:
+    """Instantiate a macro: evaluate leg expressions over the inputs, convert
+    money_usd legs to the day's EUR for {eur}, book via create_multi_movement."""
+    row = macro_get(c, mid)
+    if not row:
+        raise HTTPException(404, f"macro {mid} does not exist")
+    inputs_spec = json.loads(row["inputs"])
+    legs_spec = json.loads(row["legs"])
+    # only declared inputs pass through; text stays str, money coerces float
+    scope = {}
+    for spec in inputs_spec:
+        n, kind = spec["name"], spec["kind"]
+        v = values.get(n)
+        if v in (None, ""):
+            raise HTTPException(400, f"missing input '{n}'")
+        if kind.startswith("money"):
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                raise HTTPException(400, f"input '{n}' must be a number")
+            if not v > 0:
+                raise HTTPException(400, f"input '{n}' must be > 0")
+        scope[n] = v
+    # ponytail: restricted eval over the owner's own expressions — swap for a
+    # tiny expression parser if macros ever become user-facing
+    env = {"__builtins__": {}, "abs": abs, "round": round, "min": min, "max": max}
+    rate = usd_rate(c, date) if any(
+        leg["currency"] == "USD" for leg in legs_spec) else None
+    legs = []
+    eur_total = 0.0
+    for leg in legs_spec:
+        try:
+            amount = round(eval(leg["amount_expr"], dict(env), dict(scope)), 2)
+        except Exception as e:
+            raise HTTPException(400, f"amount_expr '{leg['amount_expr']}' failed: {e}")
+        if not amount > 0:
+            raise HTTPException(400, f"amount_expr '{leg['amount_expr']}' must be > 0")
+        eur = round(amount * rate, 2) if leg["currency"] == "USD" else amount
+        if leg["side"] == "dare":  # balanced movement: dare side = its size
+            eur_total += eur
+        legs.append({"account_id": leg["account_id"], "side": leg["side"],
+                     "amount": amount, "currency": leg["currency"]})
+    description = row["description_template"].format(
+        **scope, eur=f"{eur_total:.2f}")
+    return create_multi_movement(c, date, description, legs)
 
 
 # --- products ---

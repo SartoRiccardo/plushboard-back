@@ -99,7 +99,8 @@ def propose_payouts(c, since_ts: float) -> list[dict]:
         amount = -tx.get("amount", 0) / 100  # payouts are negative, in cents
         if amount <= 0:
             continue
-        fee = sum(f.get("amount", 0) for f in tx.get("fee_details", {}).values()) / 100
+        # fee_details is a list of {amount: cents, type: ...}
+        fee = sum(f.get("amount", 0) for f in tx.get("fee_details", [])) / 100
         net = round(amount - fee, 2)
         date = datetime.fromtimestamp(tx.get("created", 0), tz=engine.ROME).date().isoformat()
         out.append({

@@ -34,7 +34,7 @@ KOFI = {
 # --- mocks ---
 PAYOUT = {"id": "txn_po1", "payout": "po_1", "amount": -5000,
           "currency": "eur", "created": 1791209298,
-          "fee_details": {"fee": {"amount": 200}}}
+          "fee_details": [{"amount": 200}]}
 
 def _fake_stripe_get(path, **params):
     if path.startswith("/balance_transactions/"):

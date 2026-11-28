@@ -613,6 +613,55 @@ async def finance_movement_add_multi(body: FinanceMultiMovementBody):
             [leg.model_dump() for leg in body.legs])
 
 
+class FinanceMacroBody(BaseModel):
+    name: str
+    description_template: str
+    inputs: list[dict]  # [{name, kind: text|money_usd|money_eur}]
+    legs: list[dict]  # [{account: <name>, side, amount_expr, currency}]
+
+
+class FinanceMacroRunBody(BaseModel):
+    date: str
+    inputs: dict
+
+
+@router.get("/finance/macros")
+async def finance_macros():
+    with db.db() as c:
+        rows = finance.macros_list(c)
+        for r in rows:
+            r["inputs"] = json.loads(r["inputs"])
+            r["legs"] = json.loads(r["legs"])
+        return rows
+
+
+@router.post("/finance/macros")
+async def finance_macro_add(body: FinanceMacroBody):
+    with db.db() as c:
+        return {"ok": True, "id": finance.macro_create(
+            c, body.name, body.description_template, body.inputs, body.legs)}
+
+
+@router.put("/finance/macros/{mid}")
+async def finance_macro_edit(mid: int, body: FinanceMacroBody):
+    with db.db() as c:
+        finance.macro_update(c, mid, body.model_dump())
+        return {"ok": True}
+
+
+@router.delete("/finance/macros/{mid}")
+async def finance_macro_delete(mid: int):
+    with db.db() as c:
+        finance.macro_delete(c, mid)
+        return {"ok": True}
+
+
+@router.post("/finance/macros/{mid}/run")
+async def finance_macro_run(mid: int, body: FinanceMacroRunBody):
+    with db.db() as c:
+        return finance.macro_run(c, mid, body.inputs, body.date)
+
+
 @router.get("/finance/movements")
 async def finance_movements(page: int = Query(1), per_page: int = Query(25)):
     if page < 1 or not 1 <= per_page <= 100:
