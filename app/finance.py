@@ -82,6 +82,56 @@ def create_movement(c, date: str, description: str, currency: str, legs: list[di
             "eur_amount": sum(r[3] for r in rows)}
 
 
+def create_multi_movement(c, date: str, description: str,
+                          legs: list[dict], source: str = "manual",
+                          external_id: str | None = None) -> dict:
+    """Mixed-currency movement, importer semantics: each leg carries its own
+    {account_id, side, amount, currency}; dare and avere must balance PER
+    CURRENCY (Σ$ dare == Σ$ avere, Σ€ dare == Σ€ avere, within 0.01). EUR
+    legs convert 1:1, USD legs at the day's fx rate. The movement header
+    keeps the first leg's currency/rate, legs keep verbatim eur_amounts."""
+    try:
+        datetime.strptime(date, "%Y-%m-%d")
+    except (TypeError, ValueError):
+        raise HTTPException(400, "date must be YYYY-MM-DD")
+    if len(legs) < 2:
+        raise HTTPException(400, "a movement needs at least 2 legs")
+    sums: dict[str, dict[str, float]] = {}
+    for leg in legs:
+        if leg["side"] not in ("dare", "avere"):
+            raise HTTPException(400, "side must be dare or avere")
+        if leg["currency"] not in CURRENCIES:
+            raise HTTPException(400, f"currency must be one of {list(CURRENCIES)}")
+        if not leg["amount"] > 0:
+            raise HTTPException(400, "amount must be > 0")
+        if not _account_exists(c, leg["account_id"]):
+            raise HTTPException(400, f"account {leg['account_id']} does not exist")
+        sums.setdefault(leg["currency"], {"dare": 0.0, "avere": 0.0})
+        sums[leg["currency"]][leg["side"]] += leg["amount"]
+    for cur, s in sums.items():
+        if abs(s["dare"] - s["avere"]) > 0.01:
+            raise HTTPException(400, f"unbalanced {cur}: dare {s['dare']} != avere {s['avere']}")
+    rate = usd_rate(c, date) if "USD" in sums else None
+    eur_of = lambda leg: (round(leg["amount"] * rate, 2) if leg["currency"] == "USD"
+                          else leg["amount"])
+    cur = c.execute(
+        "INSERT INTO movements(date, description, currency, rate, source,"
+        " external_id, created_at) VALUES(?,?,?,?,?,?,?)",
+        (date, description, legs[0]["currency"],
+         rate if legs[0]["currency"] == "USD" else None,
+         source, external_id, engine.now_iso()),
+    )
+    c.executemany(
+        "INSERT INTO movement_legs(movement_id, account_id, dare, avere, eur_amount)"
+        " VALUES(?,?,?,?,?)",
+        [(cur.lastrowid, leg["account_id"],
+          leg["amount"] if leg["side"] == "dare" else 0,
+          leg["amount"] if leg["side"] == "avere" else 0,
+          eur_of(leg)) for leg in legs],
+    )
+    return {"ok": True, "id": cur.lastrowid}
+
+
 def account_balances(c) -> list[dict]:
     """Per account, EUR-equivalent sums over its legs; balance sign follows
     dare_increases. Ordered by category sort_order then in-category position."""

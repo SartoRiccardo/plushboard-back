@@ -474,6 +474,19 @@ class FinanceReorderBody(BaseModel):
     items: list[dict]  # [{id, category_id|null, sort_order}]
 
 
+class FinanceMultiLegBody(BaseModel):
+    account_id: int
+    side: str  # dare | avere
+    amount: float
+    currency: str  # EUR | USD
+
+
+class FinanceMultiMovementBody(BaseModel):
+    date: str
+    description: str | None = None
+    legs: list[FinanceMultiLegBody]
+
+
 class FinanceLegBody(BaseModel):
     account_id: int
     dare: float = 0
@@ -590,6 +603,14 @@ async def finance_accounts_reorder(body: FinanceReorderBody):
     with db.db() as c:
         finance.reorder_accounts(c, body.items)
         return {"ok": True}
+
+
+@router.post("/finance/movements/multi")
+async def finance_movement_add_multi(body: FinanceMultiMovementBody):
+    with db.db() as c:
+        return finance.create_multi_movement(
+            c, body.date, body.description or "",
+            [leg.model_dump() for leg in body.legs])
 
 
 @router.get("/finance/movements")

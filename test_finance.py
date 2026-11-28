@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app import db
+from app import db, finance
 from app.auth import serializer
 
 db.DB_PATH = Path(tempfile.mkdtemp()) / "t.db"
@@ -78,9 +78,10 @@ with TestClient(app) as c:
     items = r.json()["items"]
     assert r.json()["total"] == 2 and r.json()["pages"] == 1
     usd = next(i for i in items if i["description"] == "usd sale")
-    assert usd["dare_accounts"] == ["Bank"]
-    assert sorted(usd["avere_accounts"]) == ["Fees", "Sales"]
-    assert round(usd["eur_amount"], 2) == 107.94
+    assert [l["account"] for l in usd["legs"] if l["side"] == "dare"] == ["Bank"]
+    assert sorted(l["account"] for l in usd["legs"] if l["side"] == "avere") == \
+        ["Fees", "Sales"]
+    assert round(usd["eur_amount"], 2) == 53.97  # dare side only (movement size)
     ov = c.get("/api/finance/overview", cookies=COOKIE).json()
     assert round(ov["totals"]["dare_eur"], 2) == round(ov["totals"]["avere_eur"], 2)
     assert ov["totals"]["movements"] == 2
@@ -182,5 +183,33 @@ with TestClient(app) as c:
     assert c.get("/api/finance/products", cookies=COOKIE).json()[0]["unit_price"] == 41.17
     assert c.delete(f"/api/finance/products/{pid}", cookies=COOKIE).status_code == 200
     assert c.delete(f"/api/finance/products/{pid}", cookies=COOKIE).status_code == 404
+
+    # mixed-currency multi-leg movement: balance must hold PER currency.
+    # USD: dare 10 (Bank) == avere 10 (Sales); EUR: dare 2 (Fees) == avere 2
+    finance.usd_rate = lambda c_, date: 0.9  # no network in tests
+    r = c.post("/api/finance/movements/multi", json={
+        "date": "2026-10-03", "description": "order",
+        "legs": [
+            {"account_id": ids["Bank"], "side": "dare", "amount": 10, "currency": "USD"},
+            {"account_id": ids["Sales"], "side": "avere", "amount": 10, "currency": "USD"},
+            {"account_id": ids["Fees"], "side": "dare", "amount": 2, "currency": "EUR"},
+            {"account_id": ids["Bank"], "side": "avere", "amount": 2, "currency": "EUR"},
+        ]}, cookies=COOKIE)
+    assert r.status_code == 200, r.text
+    mid = r.json()["id"]
+    with db.db() as d:
+        legs = d.execute(
+            "SELECT dare, avere, eur_amount FROM movement_legs"
+            " WHERE movement_id=? ORDER BY id", (mid,)).fetchall()
+        assert [(l["dare"], l["avere"], l["eur_amount"]) for l in legs] == [
+            (10, 0, 9.0), (0, 10, 9.0), (2, 0, 2.0), (0, 2, 2.0)]
+    # unbalanced per currency → 400
+    r = c.post("/api/finance/movements/multi", json={
+        "date": "2026-10-03", "description": "bad",
+        "legs": [
+            {"account_id": ids["Bank"], "side": "dare", "amount": 10, "currency": "USD"},
+            {"account_id": ids["Sales"], "side": "avere", "amount": 9, "currency": "USD"},
+        ]}, cookies=COOKIE)
+    assert r.status_code == 400 and "unbalanced USD" in r.text, r.text
 
 print("finance ok")
