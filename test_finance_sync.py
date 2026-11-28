@@ -32,14 +32,14 @@ KOFI = {
 }
 
 # --- mocks ---
-PAYOUT = {"id": "txn_po1", "payout": "po_1", "amount": -5000,
-          "currency": "eur", "created": 1791209298,
-          "fee_details": [{"amount": 200}]}
+PAYOUT = {"id": "po_1", "amount": 5000, "currency": "eur",
+          "arrival_date": 1791209298, "status": "paid",
+          "transaction": {"fee_details": [{"amount": 200}]}}
 
 def _fake_stripe_get(path, **params):
     if path.startswith("/balance_transactions/"):
         return {"fee": 297}  # €/$2.97 processor fee on the $59.97 charge
-    if path == "/balance/history":
+    if path == "/payouts":
         return {"data": [PAYOUT]}
     return {"data": [CHARGE, KOFI]}
 

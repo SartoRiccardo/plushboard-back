@@ -90,25 +90,29 @@ def propose_payouts(c, since_ts: float) -> list[dict]:
     dare Banca (net), dare Commissioni (fee), avere Banca (Stripe) (gross).
     The Stripe-balance side is already credited by sale/tip movements, so
     payouts complete the money's path without double-counting income."""
-    data = _stripe_get("/balance/history", limit=100, **{"type": "payout"})
+    data = _stripe_get("/payouts", limit=100, status="paid",
+                       **{"created[gte]": int(since_ts),
+                          "expand[]": "data.transaction"})
     bank = _account_by_name(c, "Banca")
     fees = _account_by_name(c, "Commissioni")
     stripe_bal = _account_by_name(c, "Banca (Stripe)")
     out = []
-    for tx in data.get("data", []):
-        amount = -tx.get("amount", 0) / 100  # payouts are negative, in cents
+    for p in data.get("data", []):
+        amount = p.get("amount", 0) / 100
         if amount <= 0:
             continue
-        # fee_details is a list of {amount: cents, type: ...}
+        # expanded balance transaction carries fee_details: [{amount: cents}]
+        tx = p.get("transaction") or {}
         fee = sum(f.get("amount", 0) for f in tx.get("fee_details", [])) / 100
         net = round(amount - fee, 2)
-        date = datetime.fromtimestamp(tx.get("created", 0), tz=engine.ROME).date().isoformat()
+        created = p.get("arrival_date") or p.get("created") or 0
+        date = datetime.fromtimestamp(created, tz=engine.ROME).date().isoformat()
         out.append({
             "source": "stripe_payout",
-            "external_id": tx.get("payout"),
+            "external_id": p.get("id"),
             "date": date,
             "amount": amount,
-            "currency": tx.get("currency", "eur").upper(),
+            "currency": p.get("currency", "eur").upper(),
             "kind": "payout",
             "fee": fee,
             "net": net,
