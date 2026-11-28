@@ -55,6 +55,15 @@ CREATE TABLE IF NOT EXISTS accounts (
   created_at TEXT NOT NULL
 );
 
+-- sidebar grouping of accounts; icon is a lucide icon name
+CREATE TABLE IF NOT EXISTS account_categories (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  icon TEXT NOT NULL DEFAULT 'Landmark',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
 -- multi-leg double-entry: one header per real-world transaction, one leg per
 -- touched account (the owner's ledger runs 2-5 legs per movement)
 CREATE TABLE IF NOT EXISTS movements (
@@ -116,3 +125,48 @@ def init_db() -> None:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with db() as c:
         c.executescript(DDL)
+        # migrations: CREATE IF NOT EXISTS can't add columns to existing tables
+        for stmt in (
+            "ALTER TABLE accounts ADD COLUMN category_id INTEGER REFERENCES account_categories(id)",
+            "ALTER TABLE accounts ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+        ):
+            try:
+                c.execute(stmt)
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e).lower():
+                    raise
+        _seed_categories(c)
+
+
+# the owner's grouping of the ledger accounts, seeded once (table empty) so a
+# fresh/prod DB starts with it; accounts are assigned by name when present
+CATEGORY_SEED = [
+    ("Banche e vendite", "Landmark",
+     ["Venture Capital", "Banca", "Banca (Stripe)", "Banca (PayPal)",
+      "Vendita (Stripe)", "Vendita (Paypal)"]),
+    ("Magazzino e costi", "Boxes", ["Magazzino", "Handling", "Costo del venduto"]),
+    ("Campioni e IVA", "Receipt", ["Campioni", "IVA"]),
+    ("Marketing", "TrendingUp", ["Marketing"]),
+    ("Commissioni e spedizioni", "Truck", ["Commissioni", "Spedizione"]),
+    ("Utile", "PiggyBank", ["Utile"]),
+]
+
+
+def _seed_categories(c) -> None:
+    if c.execute("SELECT 1 FROM account_categories LIMIT 1").fetchone():
+        return
+    now = engine_now()
+    for i, (name, icon, members) in enumerate(CATEGORY_SEED):
+        cur = c.execute(
+            "INSERT INTO account_categories(name, icon, sort_order, created_at)"
+            " VALUES(?,?,?,?)", (name, icon, i, now))
+        for j, acc in enumerate(members):
+            c.execute(
+                "UPDATE accounts SET category_id=?, sort_order=?"
+                " WHERE name=? AND category_id IS NULL",
+                (cur.lastrowid, j, acc))
+
+
+def engine_now() -> str:
+    from . import engine
+    return engine.now_iso()

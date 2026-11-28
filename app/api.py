@@ -447,12 +447,31 @@ class FinanceAccountBody(BaseModel):
     name: str
     description: str | None = None
     dare_increases: bool = True
+    category_id: int | None = None
 
 
 class FinanceAccountPatchBody(BaseModel):
     name: str | None = None
     description: str | None = None
     dare_increases: bool | None = None
+    category_id: int | None = None
+    sort_order: int | None = None
+
+
+class FinanceCategoryBody(BaseModel):
+    name: str
+    icon: str = "Landmark"
+    sort_order: int | None = None
+
+
+class FinanceCategoryPatchBody(BaseModel):
+    name: str | None = None
+    icon: str | None = None
+    sort_order: int | None = None
+
+
+class FinanceReorderBody(BaseModel):
+    items: list[dict]  # [{id, category_id|null, sort_order}]
 
 
 class FinanceLegBody(BaseModel):
@@ -493,10 +512,19 @@ async def finance_account_add(body: FinanceAccountBody):
     if not body.name.strip():
         raise HTTPException(400, "name required")
     with db.db() as c:
+        if body.category_id is not None and not c.execute(
+            "SELECT 1 FROM account_categories WHERE id=?", (body.category_id,)
+        ).fetchone():
+            raise HTTPException(400, f"category {body.category_id} does not exist")
+        row = c.execute(
+            "SELECT COALESCE(MAX(sort_order),-1)+1 AS n FROM accounts"
+            " WHERE category_id IS ?", (body.category_id,),
+        ).fetchone()
         cur = c.execute(
-            "INSERT INTO accounts(name, description, dare_increases, created_at)"
-            " VALUES(?,?,?,?)",
-            (body.name, body.description, int(body.dare_increases), engine.now_iso()),
+            "INSERT INTO accounts(name, description, dare_increases, category_id,"
+            " sort_order, created_at) VALUES(?,?,?,?,?,?)",
+            (body.name, body.description, int(body.dare_increases),
+             body.category_id, row["n"], engine.now_iso()),
         )
         return {"ok": True, "id": cur.lastrowid}
 
@@ -524,6 +552,43 @@ async def finance_account_delete(aid: int):
         cur = c.execute("DELETE FROM accounts WHERE id=?", (aid,))
         if cur.rowcount == 0:
             raise HTTPException(404, f"account {aid} does not exist")
+        return {"ok": True}
+
+
+@router.get("/finance/categories")
+async def finance_categories():
+    with db.db() as c:
+        return finance.categories_list(c)
+
+
+@router.post("/finance/categories")
+async def finance_category_add(body: FinanceCategoryBody):
+    with db.db() as c:
+        return {"ok": True, "id": finance.category_create(
+            c, body.name, body.icon, body.sort_order)}
+
+
+@router.put("/finance/categories/{cid}")
+async def finance_category_edit(cid: int, body: FinanceCategoryPatchBody):
+    fields = body.model_dump(exclude_unset=True)
+    if not fields:
+        raise HTTPException(400, "nothing to update")
+    with db.db() as c:
+        finance.category_update(c, cid, fields)
+        return {"ok": True}
+
+
+@router.delete("/finance/categories/{cid}")
+async def finance_category_delete(cid: int):
+    with db.db() as c:
+        finance.category_delete(c, cid)
+        return {"ok": True}
+
+
+@router.put("/finance/accounts-order")
+async def finance_accounts_reorder(body: FinanceReorderBody):
+    with db.db() as c:
+        finance.reorder_accounts(c, body.items)
         return {"ok": True}
 
 

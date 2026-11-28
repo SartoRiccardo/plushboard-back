@@ -84,13 +84,16 @@ def create_movement(c, date: str, description: str, currency: str, legs: list[di
 
 def account_balances(c) -> list[dict]:
     """Per account, EUR-equivalent sums over its legs; balance sign follows
-    dare_increases."""
+    dare_increases. Ordered by category sort_order then in-category position."""
     rows = c.execute(
-        "SELECT a.id, a.name, a.description, a.dare_increases,"
+        "SELECT a.id, a.name, a.description, a.dare_increases, a.category_id,"
+        " a.sort_order,"
+        " COALESCE(cc.sort_order, 999999) AS category_order,"
         " COALESCE(SUM(CASE WHEN l.dare>0 THEN l.eur_amount END),0) AS dare_sum,"
         " COALESCE(SUM(CASE WHEN l.avere>0 THEN l.eur_amount END),0) AS avere_sum"
         " FROM accounts a LEFT JOIN movement_legs l ON l.account_id=a.id"
-        " GROUP BY a.id ORDER BY a.id"
+        " LEFT JOIN account_categories cc ON cc.id=a.category_id"
+        " GROUP BY a.id ORDER BY category_order, a.sort_order, a.id"
     ).fetchall()
     return [
         {**dict(r),
@@ -140,6 +143,57 @@ def totals(c) -> dict:
     ).fetchone()["s"]
     n = c.execute("SELECT COUNT(*) AS n FROM movements").fetchone()["n"]
     return {"dare_eur": dare, "avere_eur": avere, "movements": n}
+
+
+# --- account categories ---
+
+def categories_list(c) -> list[dict]:
+    return [dict(r) for r in c.execute(
+        "SELECT * FROM account_categories ORDER BY sort_order, id")]
+
+
+def category_create(c, name: str, icon: str, sort_order: int | None = None) -> int:
+    if not name.strip():
+        raise HTTPException(400, "name required")
+    if sort_order is None:
+        row = c.execute(
+            "SELECT COALESCE(MAX(sort_order),-1)+1 AS n FROM account_categories"
+        ).fetchone()
+        sort_order = row["n"]
+    cur = c.execute(
+        "INSERT INTO account_categories(name, icon, sort_order, created_at)"
+        " VALUES(?,?,?,?)",
+        (name.strip(), icon, sort_order, engine.now_iso()),
+    )
+    return cur.lastrowid
+
+
+def category_update(c, cid: int, fields: dict) -> None:
+    if not c.execute("SELECT 1 FROM account_categories WHERE id=?", (cid,)).fetchone():
+        raise HTTPException(404, f"category {cid} does not exist")
+    sets = ", ".join(f"{k}=?" for k in fields)  # keys from a fixed pydantic model
+    c.execute(f"UPDATE account_categories SET {sets} WHERE id=?",
+              (*fields.values(), cid))
+
+
+def category_delete(c, cid: int) -> None:
+    if not c.execute("SELECT 1 FROM account_categories WHERE id=?", (cid,)).fetchone():
+        raise HTTPException(404, f"category {cid} does not exist")
+    c.execute("UPDATE accounts SET category_id=NULL WHERE category_id=?", (cid,))
+    c.execute("DELETE FROM account_categories WHERE id=?", (cid,))
+
+
+def reorder_accounts(c, items: list[dict]) -> None:
+    """Persist a drag-and-drop result: per account, its category and
+    position within that category. Unknown accounts are skipped."""
+    for it in items:
+        aid, cid, order = it["id"], it.get("category_id"), it.get("sort_order", 0)
+        if cid is not None and not c.execute(
+            "SELECT 1 FROM account_categories WHERE id=?", (cid,)
+        ).fetchone():
+            raise HTTPException(400, f"category {cid} does not exist")
+        c.execute("UPDATE accounts SET category_id=?, sort_order=? WHERE id=?",
+                  (cid, order, aid))
 
 
 # --- products ---
