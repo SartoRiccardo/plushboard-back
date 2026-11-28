@@ -19,6 +19,7 @@ CHARGE = {
     "created": 1791209298,
     "metadata": {},
     "receipt_url": "https://pay.stripe.com/receipts/x",
+    "balance_transaction": "bt_test1",
 }
 KOFI = {
     "id": "ch_kofi1",
@@ -31,7 +32,12 @@ KOFI = {
 }
 
 # --- mocks ---
-finance_sync._stripe_get = lambda path, **params: {"data": [CHARGE, KOFI]}
+def _fake_stripe_get(path, **params):
+    if path.startswith("/balance_transactions/"):
+        return {"fee": 297}  # €/$2.97 processor fee on the $59.97 charge
+    return {"data": [CHARGE, KOFI]}
+
+finance_sync._stripe_get = _fake_stripe_get
 finance_sync.httpx.get = lambda url, **kw: type(
     "R", (), {"status_code": 200, "text": RECEIPT, "json": lambda self: {}}
 )()
@@ -73,6 +79,12 @@ with db.db() as c:
               " VALUES(2,'Sales',0,?)", (engine.now_iso(),))
     c.execute("INSERT INTO accounts(id, name, dare_increases, created_at)"
               " VALUES(3,'Ko-fi tips',0,?)", (engine.now_iso(),))
+    c.execute("INSERT INTO accounts(id, name, dare_increases, created_at)"
+              " VALUES(4,'Commissioni',1,?)", (engine.now_iso(),))
+    c.execute("INSERT INTO accounts(id, name, dare_increases, created_at)"
+              " VALUES(5,'Costo del venduto',1,?)", (engine.now_iso(),))
+    c.execute("INSERT INTO accounts(id, name, dare_increases, created_at)"
+              " VALUES(6,'Magazzino',1,?)", (engine.now_iso(),))
     engine.set_setting(c, "finance_accounts", {
         "stripe_dare": 1, "sales_avere": 2, "kofi_avere": 3})
     engine.set_setting(c, "finance_sync_dry_run", False)
@@ -91,10 +103,18 @@ sale = heads[0]
 assert sale["description"] == "Stripe sale — Nareko Plush", sale["description"]
 assert sale["currency"] == "USD" and sale["rate"] == 0.9
 assert sale["source"] == "stripe" and sale["external_id"] == "ch_test1"
+# full ledger shape: bank net, fees, COGS dare / sales, inventory avere
 sale_legs = [l for l in legs if l["external_id"] == "ch_test1"]
-assert len(sale_legs) == 2
-assert sale_legs[0]["account_id"] == 1 and sale_legs[0]["dare"] == 59.97
-assert sale_legs[0]["eur_amount"] == round(59.97 * 0.9, 2)
+assert len(sale_legs) == 5, sale_legs
+by_acc = {l["account_id"]: l for l in sale_legs}
+assert by_acc[1]["dare"] == 57.0            # 59.97 − 2.97 net payout
+assert by_acc[4]["dare"] == 2.97            # Commissioni fee
+assert by_acc[5]["dare"] == 48.0            # Costo del venduto @ unit_price
+assert by_acc[6]["avere"] == 48.0           # Magazzino
+assert by_acc[2]["avere"] == 59.97          # Sales gross
+dare_sum = sum(l["dare"] for l in sale_legs)
+avere_sum = sum(l["avere"] for l in sale_legs)
+assert abs(dare_sum - avere_sum) < 0.01, (dare_sum, avere_sum)
 tip = heads[1]
 assert tip["description"] == "Ko-fi tip" and tip["external_id"] == "ch_kofi1"
 tip_legs = [l for l in legs if l["external_id"] == "ch_kofi1"]
