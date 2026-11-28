@@ -190,10 +190,10 @@ def engine_now() -> str:
 # the owner's quick-insert templates; seeded once (table empty); account
 # names resolve to ids at seed time so later renames don't break them
 MACRO_SEED = [
-    ("Plush shipping", "{name} - x100 units ≈ €{eur}",
+    ("Plush shipping", "{name} - x100 units",
      [{"name": "name", "kind": "text"}, {"name": "cost_usd", "kind": "money_usd"}],
      [("Magazzino", "dare", "cost_usd", "USD"), ("Banca", "avere", "cost_usd", "USD")]),
-    ("Plush sample", "{name} - Sample GotGift ≈ €{eur}",
+    ("Plush sample", "{name} - Sample GotGift",
      [{"name": "name", "kind": "text"}, {"name": "cost_usd", "kind": "money_usd"}],
      [("Campioni", "dare", "cost_usd", "USD"), ("Banca", "avere", "cost_usd", "USD")]),
     ("Plush Importing Fees", "{name}",
