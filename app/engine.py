@@ -106,8 +106,7 @@ SEEDS: dict[str, object] = {
     # finance daemon: dry-run (proposals land in the alert feed) until these
     # account ids are set; then charges auto-log as movements
     "finance_accounts": {"stripe_dare": None, "paypal_dare": None,
-                         "stripe_avere": None, "paypal_avere": None,
-                         "kofi_avere": None},
+                         "stripe_avere": None, "paypal_avere": None},
     "finance_sync_dry_run": True,
 }
 

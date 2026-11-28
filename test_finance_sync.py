@@ -68,7 +68,7 @@ with db.db() as c:
         " VALUES('Nareko Plush', 48.0, 'USD', ?)", (engine.now_iso(),))
     engine.set_setting(c, "finance_accounts", {
         "stripe_dare": None, "stripe_avere": None, "paypal_dare": None,
-        "paypal_avere": None, "kofi_avere": None})
+        "paypal_avere": None})
 
 # dry-run, unconfigured: both charges propose, nothing inserts
 r = finance_sync.run_sync()
@@ -100,7 +100,7 @@ with db.db() as c:
               " VALUES(8,'Banca (Stripe)',1,?)", (engine.now_iso(),))
     engine.set_setting(c, "finance_accounts", {
         "stripe_dare": 1, "stripe_avere": 2, "paypal_dare": 1,
-        "paypal_avere": 2, "kofi_avere": 3})
+        "paypal_avere": 2})
     engine.set_setting(c, "finance_sync_dry_run", False)
 
 r = finance_sync.run_sync()
@@ -132,7 +132,7 @@ assert abs(dare_sum - avere_sum) < 0.01, (dare_sum, avere_sum)
 tip = heads[1]
 assert tip["description"] == "Ko-fi tip" and tip["external_id"] == "ch_kofi1"
 tip_legs = [l for l in legs if l["external_id"] == "ch_kofi1"]
-assert {l["account_id"] for l in tip_legs} == {1, 3}
+assert {l["account_id"] for l in tip_legs} == {1, 2}
 # payout: dare Banca net + Commissioni fee / avere Banca (Stripe) gross
 po_legs = [l for l in legs if l["external_id"] == "po_1"]
 assert len(po_legs) == 3, po_legs

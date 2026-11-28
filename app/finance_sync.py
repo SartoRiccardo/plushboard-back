@@ -256,8 +256,10 @@ def _log_proposed(c, p: dict, accounts: dict, dry_run: bool) -> str:
         )
         return f"logged payout {p['amount']:.2f} {p['currency']} — {desc}"
     if p["kind"] == "kofi":
+        # Ko-fi money lands in the Stripe balance like any sale — the tip is
+        # just income, no separate credit account
         dare = accounts.get("stripe_dare")
-        avere = accounts.get("kofi_avere")
+        avere = accounts.get("stripe_avere")
         desc = "Ko-fi tip"
         legs = [
             {"account_id": dare, "dare": p["amount"], "avere": 0},
