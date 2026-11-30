@@ -470,6 +470,7 @@ class FinanceCategoryBody(BaseModel):
 class FinanceCategoryPatchBody(BaseModel):
     name: str | None = None
     icon: str | None = None
+    show_graph: bool | None = None
     sort_order: int | None = None
 
 

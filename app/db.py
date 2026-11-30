@@ -146,6 +146,7 @@ def init_db() -> None:
         for stmt in (
             "ALTER TABLE accounts ADD COLUMN category_id INTEGER REFERENCES account_categories(id)",
             "ALTER TABLE accounts ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE account_categories ADD COLUMN show_graph INTEGER NOT NULL DEFAULT 0",
         ):
             try:
                 c.execute(stmt)
@@ -153,6 +154,25 @@ def init_db() -> None:
                 if "duplicate column" not in str(e).lower():
                     raise
         _seed_categories(c)
+        # vendite split-off into its own category (2026-11-30); idempotent
+        # so existing DBs get it too. Graphs are opt-in per category; only
+        # Banche e vendite has one enabled.
+        row = c.execute(
+            "SELECT id FROM account_categories WHERE name='Vendite'").fetchone()
+        if not row:
+            c.execute("UPDATE account_categories SET sort_order=sort_order+1"
+                      " WHERE sort_order>=1")
+            cur = c.execute(
+                "INSERT INTO account_categories(name, icon, sort_order, created_at)"
+                " VALUES('Vendite','Store',1,?)", (engine_now(),))
+            vendite = cur.lastrowid
+        else:
+            vendite = row["id"]
+        for acc in ("Vendita (Stripe)", "Vendita (Paypal)"):
+            c.execute("UPDATE accounts SET category_id=? WHERE name=?",
+                      (vendite, acc))
+        c.execute("UPDATE account_categories SET show_graph=1"
+                  " WHERE name='Banche e vendite'")
         _seed_macros(c)
 
 
@@ -160,8 +180,8 @@ def init_db() -> None:
 # fresh/prod DB starts with it; accounts are assigned by name when present
 CATEGORY_SEED = [
     ("Banche e vendite", "Landmark",
-     ["Venture Capital", "Banca", "Banca (Stripe)", "Banca (PayPal)",
-      "Vendita (Stripe)", "Vendita (Paypal)"]),
+     ["Venture Capital", "Banca", "Banca (Stripe)", "Banca (PayPal)"]),
+    ("Vendite", "Store", ["Vendita (Stripe)", "Vendita (Paypal)"]),
     ("Magazzino e costi", "Boxes", ["Magazzino", "Handling", "Costo del venduto"]),
     ("Campioni e IVA", "Receipt", ["Campioni", "IVA"]),
     ("Marketing", "TrendingUp", ["Marketing"]),
