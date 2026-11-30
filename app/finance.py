@@ -180,7 +180,8 @@ def balances_over_time(c) -> dict:
         date = legs[i]["date"]
         while i < len(legs) and legs[i]["date"] == date:
             aid = legs[i]["account_id"]
-            bal[aid] += sign[aid] * legs[i]["eur_amount"]
+            side = 1 if legs[i]["dare"] > 0 else -1
+            bal[aid] += sign[aid] * side * legs[i]["eur_amount"]
             i += 1
         points.append({"date": date,
                        **{f"b{aid}": round(v, 2) for aid, v in bal.items()}})
