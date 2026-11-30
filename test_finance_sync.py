@@ -124,21 +124,18 @@ assert sale["description"] == "Stripe sale — Mini Nareko + Mini Kaguya ×2", \
 # PROVIDER-realized USD→EUR conversion (53.30 / 59.97), not the fx mock
 assert sale["currency"] == "EUR" and abs(sale["rate"] - 0.888778) < 1e-6
 assert sale["source"] == "stripe" and sale["external_id"] == "ch_test1"
-# multi-product order: bank net + fees / Sales gross USD, plus COGS per
-# product at unit_price × qty (Nareko ×1 = 12.15, Kaguya ×2 = 21.10)
+# multi-product order: bank net + fees / Sales gross USD, plus ONE
+# consolidated COGS pair for the whole order (12.15 + 10.55×2 = 33.25)
 sale_legs = [l for l in legs if l["external_id"] == "ch_test1"]
-assert len(sale_legs) == 7, sale_legs
+assert len(sale_legs) == 5, sale_legs
 by_acc = {l["account_id"]: l for l in sale_legs}
 assert by_acc[1]["dare"] == 50.33            # Banca (Stripe): bt.net (amount - fee)
 assert by_acc[4]["dare"] == 2.97             # Commissioni (conversion + processing)
 assert by_acc[2]["avere"] == 59.97           # Sales gross, native USD
 assert abs(by_acc[2]["eur_amount"] - 53.30) < 0.01  # bt.amount: gross EUR
-assert sum(l["dare"] for l in sale_legs if l["account_id"] == 5) == 33.25
-assert sum(l["avere"] for l in sale_legs if l["account_id"] == 6) == 33.25
-assert sum(l["eur_amount"] for l in sale_legs
-           if l["account_id"] == 5) == 33.25   # COGS dare EUR: 12.15 + 10.55×2
-assert sum(l["eur_amount"] for l in sale_legs
-           if l["account_id"] == 6) == 33.25   # Magazzino avere EUR
+assert by_acc[5]["dare"] == 33.25 and by_acc[6]["avere"] == 33.25
+assert by_acc[5]["eur_amount"] == 33.25      # COGS dare EUR
+assert by_acc[6]["eur_amount"] == 33.25      # Magazzino avere EUR
 eur_dare = by_acc[1]["eur_amount"] + by_acc[4]["eur_amount"]
 assert abs(eur_dare - by_acc[2]["eur_amount"]) < 0.01
 tip = heads[1]
@@ -169,7 +166,7 @@ with db.db() as c:
                      " JOIN movements m ON m.id=l.movement_id"
                      " WHERE m.external_id='pp_1'").fetchall()
 by = {l["account_id"]: dict(l) for l in legs}
-assert len(legs) == 5, legs   # net + fee / gross, + COGS ×2 (10.55 EUR @ 0.9)
+assert len(legs) == 5, legs   # net + fee / gross, + one consolidated COGS pair
 assert by[1]["dare"] == 57.52            # PayPal balance net
 assert by[4]["dare"] == 2.48             # Commissioni
 assert by[2]["avere"] == 60.0            # Sales gross

@@ -323,16 +323,20 @@ def _log_proposed(c, p: dict, accounts: dict, dry_run: bool) -> str:
         if fees and fees_acc:
             legs.insert(1, {"account_id": fees_acc, "side": "dare",
                             "amount": fees, "currency": "EUR", "eur_amount": fees})
+        # one consolidated COGS pair for the whole order
+        cost = 0.0
         for pname, qty in prods:
             prod = next((x for x in products if x["name"] == pname), None)
-            if prod and prod["currency"] == "EUR" and cogs_acc and inv_acc:
-                cost = round(prod["unit_price"] * qty, 2)
-                legs += [
-                    {"account_id": cogs_acc, "side": "dare", "amount": cost,
-                     "currency": "EUR", "eur_amount": cost},
-                    {"account_id": inv_acc, "side": "avere", "amount": cost,
-                     "currency": "EUR", "eur_amount": cost},
-                ]
+            if prod and prod["currency"] == "EUR":
+                cost += prod["unit_price"] * qty
+        cost = round(cost, 2)
+        if cost and cogs_acc and inv_acc:
+            legs += [
+                {"account_id": cogs_acc, "side": "dare", "amount": cost,
+                 "currency": "EUR", "eur_amount": cost},
+                {"account_id": inv_acc, "side": "avere", "amount": cost,
+                 "currency": "EUR", "eur_amount": cost},
+            ]
     else:
         # PayPal books in the payment's native currency with EUR legs derived
         # from the fx rate — fee EUR is the residual (gross − net) so the
@@ -351,9 +355,12 @@ def _log_proposed(c, p: dict, accounts: dict, dry_run: bool) -> str:
             legs.insert(1, {"account_id": fees_acc, "side": "dare",
                             "amount": fees, "currency": native,
                             "eur_amount": gross_eur - net_eur})
+        # one consolidated COGS pair for the whole order
+        cost = cost_eur = 0.0
+        ok = True
         for pname, qty in prods:
             prod = next((x for x in products if x["name"] == pname), None)
-            if not (prod and cogs_acc and inv_acc):
+            if not prod:
                 continue
             price, pcur = prod["unit_price"], prod["currency"]
             unit_eur = price if pcur == "EUR" else \
@@ -361,13 +368,18 @@ def _log_proposed(c, p: dict, accounts: dict, dry_run: bool) -> str:
             unit_native = price if pcur == native else \
                 (round(price / rate, 2) if rate and native == "USD" else None)
             if not (unit_native and unit_eur):
-                continue  # ponytail: crossed USD product/EUR charge unsupported
-            cost, cost_eur = round(unit_native * qty, 2), round(unit_eur * qty, 2)
+                ok = False  # ponytail: crossed USD product/EUR charge unsupported
+                break
+            cost += unit_native * qty
+            cost_eur += unit_eur * qty
+        if ok and cost and cogs_acc and inv_acc:
             legs += [
-                {"account_id": cogs_acc, "side": "dare", "amount": cost,
-                 "currency": native, "eur_amount": cost_eur},
-                {"account_id": inv_acc, "side": "avere", "amount": cost,
-                 "currency": native, "eur_amount": cost_eur},
+                {"account_id": cogs_acc, "side": "dare",
+                 "amount": round(cost, 2), "currency": native,
+                 "eur_amount": round(cost_eur, 2)},
+                {"account_id": inv_acc, "side": "avere",
+                 "amount": round(cost, 2), "currency": native,
+                 "eur_amount": round(cost_eur, 2)},
             ]
     if dry_run or not (dare and avere):
         return (f"dry-run: would log {p['amount']:.2f} {p['currency']} "
