@@ -162,6 +162,31 @@ def create_multi_movement(c, date: str, description: str,
     return {"ok": True, "id": cur.lastrowid}
 
 
+def balances_over_time(c) -> dict:
+    """Cumulative EUR balance per account at each movement date (same sign
+    rule as account_balances), as Recharts-ready rows: {"date", "b<id>"}.
+    Accounts with no legs yet are omitted from rows but listed in accounts."""
+    accounts = c.execute(
+        "SELECT id, name, dare_increases FROM accounts ORDER BY id").fetchall()
+    sign = {a["id"]: 1 if a["dare_increases"] else -1 for a in accounts}
+    bal = {a["id"]: 0.0 for a in accounts}
+    legs = c.execute(
+        "SELECT m.date, l.account_id, l.dare, l.eur_amount"
+        " FROM movements m JOIN movement_legs l ON l.movement_id=m.id"
+        " ORDER BY m.date, m.id, l.id").fetchall()
+    points: list[dict] = []
+    i = 0
+    while i < len(legs):
+        date = legs[i]["date"]
+        while i < len(legs) and legs[i]["date"] == date:
+            aid = legs[i]["account_id"]
+            bal[aid] += sign[aid] * legs[i]["eur_amount"]
+            i += 1
+        points.append({"date": date,
+                       **{f"b{aid}": round(v, 2) for aid, v in bal.items()}})
+    return {"accounts": [dict(a) for a in accounts], "points": points}
+
+
 def account_balances(c) -> list[dict]:
     """Per account, EUR-equivalent sums over its legs; balance sign follows
     dare_increases. Ordered by category sort_order then in-category position."""

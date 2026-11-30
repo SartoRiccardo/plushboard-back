@@ -737,6 +737,12 @@ async def finance_overview():
         return {"accounts": finance.account_balances(c), "totals": finance.totals(c)}
 
 
+@router.get("/finance/balances-over-time")
+async def finance_balances_over_time():
+    with db.db() as c:
+        return finance.balances_over_time(c)
+
+
 @router.get("/{source}/latest")
 async def latest(source: str, From: str | None = Query(None, alias="from"),
                  to: str | None = None):
