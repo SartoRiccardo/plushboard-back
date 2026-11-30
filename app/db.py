@@ -3,8 +3,11 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-DB_PATH = ROOT / "data" / "plushboard.db"
+from . import config
+
+ROOT = Path(__file__).resolve().parents[2]  # prod container: / → /data
+DB_PATH = Path(config.env("PLUSHBOARD_DB")
+               or ROOT / "data" / "plushboard.db")
 
 # §7 of DASHBOARD-PLAN.md, verbatim (+ IF NOT EXISTS for idempotent startup).
 # Sources: plausible|gsc|mc|giphy|dataforseo|manual

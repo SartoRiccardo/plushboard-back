@@ -52,24 +52,30 @@ def _paypal_token() -> str:
     return r.json()["access_token"]
 
 
-def _receipt_products(receipt_url: str, product_names: list[str]) -> str | None:
-    """Fetch the public receipt page and return the matching product: a FULL
-    product name in the receipt text wins (checked across all products
-    before falling back to first-token heuristics — "Mini" alone matches
+def _receipt_products(receipt_url: str, product_names: list[str]) -> list[tuple[str, int]]:
+    """Fetch the public receipt page and return matched line items as
+    (product, qty) — an order can contain several products (2026-11-29:
+    Mini Kaguya ×1 + Mini Nareko ×1 in one order). A FULL product name in
+    the receipt text wins over first-token heuristics ("Mini" alone matches
     every 'Mini …' product and misattributed two real sales)."""
     try:
         html = httpx.get(receipt_url, timeout=30).text
     except Exception:
-        return None
+        return []
     text = re.sub(r"<[^>]+>", " ", html)
+    found = []
     for name in product_names:  # full name beats any token
-        if len(name) >= 4 and re.search(re.escape(name), text, re.I):
-            return name
+        if len(name) < 4 or not re.search(re.escape(name), text, re.I):
+            continue
+        m = re.search(re.escape(name) + r"\s*×\s*(\d+)", text, re.I)
+        found.append((name, int(m.group(1)) if m else 1))
+    if found:
+        return found
     for name in product_names:
         head = name.split()[0] if name.split() else name  # "Mini Nareko…" → "Mini"
         if len(head) >= 4 and re.search(re.escape(head), text, re.I):
-            return name
-    return None
+            return [(name, 1)]
+    return []
 
 
 def _account_by_name(c, name: str) -> int | None:
@@ -162,8 +168,8 @@ def propose_stripe(c, since_ts: float) -> list[dict]:
         })
         if not kofi:
             entry = out[-1]
-            name = _receipt_products(ch.get("receipt_url"), product_names)
-            entry["product"] = name
+            entry["products"] = _receipt_products(ch.get("receipt_url"),
+                                                  product_names)
     return out
 
 
@@ -174,31 +180,35 @@ def _paypal_get(path: str) -> dict:
     return r.json()
 
 
-def _paypal_product(ref: str, product_names: list[str]) -> str | None:
+def _paypal_products(ref: str, product_names: list[str]) -> list[tuple[str, int]]:
     """Capture → checkout order → line items: the reporting feed has no
     product info (subject/note are NULL on Ko-fi/Bagisto payments), but the
-    order's purchase_units carry names + SKUs."""
+    order's purchase_units carry names + SKUs + quantities. Returns
+    [(product, qty)], qty summed per matched product."""
+    out: dict[str, int] = {}
     try:
         cap = _paypal_get(f"/v2/payments/captures/{ref}")
         oid = (cap.get("supplementary_data", {}).get("related_ids", {})
                .get("order_id"))
         if not oid:
-            return None
+            return []
         order = _paypal_get(f"/v2/checkout/orders/{oid}")
-        items = order.get("purchase_units", [{}])[0].get("items", [])
-        if not items:
-            return None
-        name = items[0].get("name", "")
-        for p in product_names:  # exact first, then token fallback
-            if name.lower() == p.lower():
-                return p
-        for p in product_names:
-            head = p.split()[0] if p.split() else p
-            if len(head) >= 4 and head.lower() in name.lower():
-                return p
+        for item in order.get("purchase_units", [{}])[0].get("items", []):
+            name = item.get("name", "")
+            qty = int(item.get("quantity") or 1)
+            for p in product_names:  # exact first, then token fallback
+                if name.lower() == p.lower():
+                    out[p] = out.get(p, 0) + qty
+                    break
+            else:
+                for p in product_names:
+                    head = p.split()[0] if p.split() else p
+                    if len(head) >= 4 and head.lower() in name.lower():
+                        out[p] = out.get(p, 0) + qty
+                        break
     except Exception:
-        return None
-    return None
+        return []
+    return list(out.items())
 
 
 def propose_paypal(c, since_date: str) -> list[dict]:
@@ -240,7 +250,7 @@ def propose_paypal(c, since_date: str) -> list[dict]:
             # a fee quoted in another currency (converted payout) is unreliable
             # for leg math — drop it and book 2-leg
             "fee": fee_val if fee_cur == (amt.get("currency_code") or "USD") else None,
-            "product": _paypal_product(ref, product_names) if ref else None,
+            "products": _paypal_products(ref, product_names) if ref else [],
             "subject": (ti.get("transaction_subject") or "")[:80],
         })
     return out
@@ -280,9 +290,11 @@ def _log_proposed(c, p: dict, accounts: dict, dry_run: bool) -> str:
     dare = accounts.get("paypal_dare" if p["source"] == "paypal" else "stripe_dare")
     avere = accounts.get("stripe_avere" if p["source"] == "stripe"
                          else "paypal_avere")
+    prods = p.get("products") or []
+    label = " + ".join(n if q == 1 else f"{n} ×{q}" for n, q in prods)
     desc = ("Ko-fi tip" if p["kind"] == "kofi" else
             ("Stripe sale" if p["source"] == "stripe" else "PayPal payment")) + \
-        (f" — {p['product']}" if p.get("product") else "")
+        (f" — {label}" if label else "")
     if p["kind"] != "kofi" and p.get("subject"):
         desc += f" ({p['subject']})"
     # book the sale the way the owner's ledger does: bank gets the net,
@@ -292,6 +304,9 @@ def _log_proposed(c, p: dict, accounts: dict, dry_run: bool) -> str:
     # missing.
     gross, net, fees = p["amount"], p.get("net"), round(p.get("fee") or 0, 2)
     fees_acc = _account_by_name(c, "Commissioni")
+    cogs_acc = _account_by_name(c, "Costo del venduto")
+    inv_acc = _account_by_name(c, "Magazzino")
+    products = finance.products_list(c)
     if p["source"] == "stripe":
         # Stripe settles this account in EUR: the balance received is the
         # balance transaction's EUR net, the fees are EUR (incl. the USD→EUR
@@ -308,19 +323,15 @@ def _log_proposed(c, p: dict, accounts: dict, dry_run: bool) -> str:
         if fees and fees_acc:
             legs.insert(1, {"account_id": fees_acc, "side": "dare",
                             "amount": fees, "currency": "EUR", "eur_amount": fees})
-        if p.get("product"):
-            prod = next((x for x in finance.products_list(c)
-                         if x["name"] == p["product"]), None)
-            cogs_acc = _account_by_name(c, "Costo del venduto")
-            inv_acc = _account_by_name(c, "Magazzino")
+        for pname, qty in prods:
+            prod = next((x for x in products if x["name"] == pname), None)
             if prod and prod["currency"] == "EUR" and cogs_acc and inv_acc:
+                cost = round(prod["unit_price"] * qty, 2)
                 legs += [
-                    {"account_id": cogs_acc, "side": "dare",
-                     "amount": prod["unit_price"], "currency": "EUR",
-                     "eur_amount": prod["unit_price"]},
-                    {"account_id": inv_acc, "side": "avere",
-                     "amount": prod["unit_price"], "currency": "EUR",
-                     "eur_amount": prod["unit_price"]},
+                    {"account_id": cogs_acc, "side": "dare", "amount": cost,
+                     "currency": "EUR", "eur_amount": cost},
+                    {"account_id": inv_acc, "side": "avere", "amount": cost,
+                     "currency": "EUR", "eur_amount": cost},
                 ]
     else:
         # PayPal books in the payment's native currency with EUR legs derived
@@ -340,30 +351,24 @@ def _log_proposed(c, p: dict, accounts: dict, dry_run: bool) -> str:
             legs.insert(1, {"account_id": fees_acc, "side": "dare",
                             "amount": fees, "currency": native,
                             "eur_amount": gross_eur - net_eur})
-        if p.get("product"):
-            prod = next((x for x in finance.products_list(c)
-                         if x["name"] == p["product"]), None)
-            cogs_acc = _account_by_name(c, "Costo del venduto")
-            inv_acc = _account_by_name(c, "Magazzino")
-            if prod and cogs_acc and inv_acc:
-                price, pcur = prod["unit_price"], prod["currency"]
-                if pcur == native:
-                    native_cogs, cogs_eur = price, \
-                        (price if pcur == "EUR" else round(price * rate, 2))
-                elif native == "USD" and pcur == "EUR" and rate:
-                    native_cogs = round(price / rate, 2)
-                    cogs_eur = price
-                else:
-                    native_cogs = None  # ponytail: crossed USD product/EUR charge unsupported
-                if native_cogs:
-                    legs += [
-                        {"account_id": cogs_acc, "side": "dare",
-                         "amount": native_cogs, "currency": native,
-                         "eur_amount": cogs_eur},
-                        {"account_id": inv_acc, "side": "avere",
-                         "amount": native_cogs, "currency": native,
-                         "eur_amount": cogs_eur},
-                    ]
+        for pname, qty in prods:
+            prod = next((x for x in products if x["name"] == pname), None)
+            if not (prod and cogs_acc and inv_acc):
+                continue
+            price, pcur = prod["unit_price"], prod["currency"]
+            unit_eur = price if pcur == "EUR" else \
+                (round(price * rate, 2) if rate else None)
+            unit_native = price if pcur == native else \
+                (round(price / rate, 2) if rate and native == "USD" else None)
+            if not (unit_native and unit_eur):
+                continue  # ponytail: crossed USD product/EUR charge unsupported
+            cost, cost_eur = round(unit_native * qty, 2), round(unit_eur * qty, 2)
+            legs += [
+                {"account_id": cogs_acc, "side": "dare", "amount": cost,
+                 "currency": native, "eur_amount": cost_eur},
+                {"account_id": inv_acc, "side": "avere", "amount": cost,
+                 "currency": native, "eur_amount": cost_eur},
+            ]
     if dry_run or not (dare and avere):
         return (f"dry-run: would log {p['amount']:.2f} {p['currency']} "
                 f"(€{eur:.2f}) — {desc} [{p['external_id']}]")

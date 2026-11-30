@@ -10,7 +10,8 @@ from app.sources import dataforseo  # noqa: F401  (registry import side effect)
 db.DB_PATH = Path(tempfile.mkdtemp()) / "t.db"
 db.init_db()
 
-RECEIPT = "<html>Mini Nareko × 1 $48.00 — Receipt from Sartouhou</html>"
+RECEIPT = ("<html>Mini Nareko × 1 $48.00 — Mini Kaguya × 2"
+           " — Receipt from Sartouhou</html>")
 CHARGE = {
     "id": "ch_test1",
     "status": "succeeded",
@@ -62,10 +63,13 @@ async def none():
 # scheduler loop isn't running here; run_sync is sync
 with db.db() as c:
     engine.set_setting(c, "store_urls", [])
-    # products: "Nareko Plush" should match the receipt's "Mini Nareko"
+    # products named like the receipt line items; both EUR (COGS books EUR)
     c.execute(
         "INSERT INTO products(name, unit_price, currency, created_at)"
-        " VALUES('Nareko Plush', 48.0, 'USD', ?)", (engine.now_iso(),))
+        " VALUES('Mini Nareko', 12.15, 'EUR', ?)", (engine.now_iso(),))
+    c.execute(
+        "INSERT INTO products(name, unit_price, currency, created_at)"
+        " VALUES('Mini Kaguya', 10.55, 'EUR', ?)", (engine.now_iso(),))
     engine.set_setting(c, "finance_accounts", {
         "stripe_dare": None, "stripe_avere": None, "paypal_dare": None,
         "paypal_avere": None})
@@ -75,7 +79,7 @@ r = finance_sync.run_sync()
 actions = r["actions"]
 assert any("ch_test1" in a and "dry-run" in a for a in actions), actions
 assert any("ch_kofi1" in a and "Ko-fi tip" in a for a in actions), actions
-assert "Nareko Plush" in next(a for a in actions if "ch_test1" in a), actions
+assert "Mini Nareko" in next(a for a in actions if "ch_test1" in a), actions
 with db.db() as q:
     n = q.execute("SELECT COUNT(*) AS n FROM movements").fetchone()["n"]
 assert n == 0, n
@@ -114,20 +118,27 @@ with db.db() as q:
                      " ORDER BY m.id, l.id").fetchall()
 assert n == 3, n  # sale + tip + payout
 sale = heads[0]
-assert sale["description"] == "Stripe sale — Nareko Plush", sale["description"]
+assert sale["description"] == "Stripe sale — Mini Nareko + Mini Kaguya ×2", \
+    sale["description"]
 # mixed movement: header keeps the first leg's currency (EUR), rate is the
 # PROVIDER-realized USD→EUR conversion (53.30 / 59.97), not the fx mock
 assert sale["currency"] == "EUR" and abs(sale["rate"] - 0.888778) < 1e-6
 assert sale["source"] == "stripe" and sale["external_id"] == "ch_test1"
-# mixed movement: bank net EUR + Commissioni fees EUR / Sales gross USD —
-# the EUR sums balance (Stripe settled in EUR, conversion fee included)
+# multi-product order: bank net + fees / Sales gross USD, plus COGS per
+# product at unit_price × qty (Nareko ×1 = 12.15, Kaguya ×2 = 21.10)
 sale_legs = [l for l in legs if l["external_id"] == "ch_test1"]
-assert len(sale_legs) == 3, sale_legs
+assert len(sale_legs) == 7, sale_legs
 by_acc = {l["account_id"]: l for l in sale_legs}
 assert by_acc[1]["dare"] == 50.33            # Banca (Stripe): bt.net (amount - fee)
 assert by_acc[4]["dare"] == 2.97             # Commissioni (conversion + processing)
 assert by_acc[2]["avere"] == 59.97           # Sales gross, native USD
 assert abs(by_acc[2]["eur_amount"] - 53.30) < 0.01  # bt.amount: gross EUR
+assert sum(l["dare"] for l in sale_legs if l["account_id"] == 5) == 33.25
+assert sum(l["avere"] for l in sale_legs if l["account_id"] == 6) == 33.25
+assert sum(l["eur_amount"] for l in sale_legs
+           if l["account_id"] == 5) == 33.25   # COGS dare EUR: 12.15 + 10.55×2
+assert sum(l["eur_amount"] for l in sale_legs
+           if l["account_id"] == 6) == 33.25   # Magazzino avere EUR
 eur_dare = by_acc[1]["eur_amount"] + by_acc[4]["eur_amount"]
 assert abs(eur_dare - by_acc[2]["eur_amount"]) < 0.01
 tip = heads[1]
@@ -152,15 +163,16 @@ with db.db() as c:
     finance_sync._log_proposed(c, {
         "source": "paypal", "external_id": "pp_1", "date": "2026-11-01",
         "amount": 60.0, "currency": "USD", "kind": "sale",
-        "fee": 2.48, "product": None, "subject": "",
+        "fee": 2.48, "products": [("Mini Kaguya", 2)], "subject": "",
     }, accounts, False)
     legs = c.execute("SELECT l.account_id, l.dare, l.avere FROM movement_legs l"
                      " JOIN movements m ON m.id=l.movement_id"
                      " WHERE m.external_id='pp_1'").fetchall()
 by = {l["account_id"]: dict(l) for l in legs}
-assert len(legs) == 3, legs
+assert len(legs) == 5, legs   # net + fee / gross, + COGS ×2 (10.55 EUR @ 0.9)
 assert by[1]["dare"] == 57.52            # PayPal balance net
 assert by[4]["dare"] == 2.48             # Commissioni
 assert by[2]["avere"] == 60.0            # Sales gross
+assert by[5]["dare"] == 23.44 and by[6]["avere"] == 23.44   # 10.55/0.9 × 2
 
 print("finance sync ok")
